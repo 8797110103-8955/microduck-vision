@@ -1,51 +1,6 @@
 use std::{fs, io, path::Path};
 
-extern crate self as duck_body;
-#[path = "../../../../crates/duck-body/src/types.rs"]
-mod duck_body_types;
-pub use duck_body_types::*;
-
-// Standalone stand-ins for items `state/types.rs` imports from modules that only exist in the
-// app crate or pull hardware dependencies. PendingCalibration is not a specta type, so the
-// generated TypeScript contract is unaffected by these field-compatible redeclarations.
-mod duck_body_binding {
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct JointCalibration {
-        pub slot_id: String,
-        pub physical_id: u8,
-        pub direction: i8,
-        pub zero_offset_rad: f64,
-        pub min_rad: Option<f64>,
-        pub max_rad: Option<f64>,
-    }
-}
-pub use duck_body_binding::JointCalibration;
-
-mod backend {
-    pub mod encoder_calibration {
-        use serde::{Deserialize, Serialize};
-
-        #[derive(Debug, Clone, Serialize, Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        pub struct EncoderSnapshot {
-            pub firmware: [u8; 2],
-            pub model: [u8; 2],
-            pub mode: u8,
-            pub phase: u8,
-            pub resolution: u8,
-            pub limits: [u16; 2],
-            pub offset_raw: u16,
-            pub lock: u8,
-            pub torque: u8,
-            pub position_count: i32,
-            pub velocity_count: i16,
-        }
-    }
-}
-
-#[path = "../../src-tauri/src/state/types.rs"]
+#[path = "../../src-tauri/src/platform/state/types.rs"]
 #[allow(dead_code)]
 mod types;
 

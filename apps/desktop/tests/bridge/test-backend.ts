@@ -1,3 +1,4 @@
+import { taskConfiguration } from "../fixtures/taskConfiguration.fixture";
 import type {
   ActionRecord,
   DetectedPhysicalMachine,
@@ -8,7 +9,7 @@ import type {
   PolicyEntry,
   ReconnectHint,
   RecordingInfo,
-  RecordingFrame,
+  RecordingPreviewFrame,
   SceneFrame,
   SceneInfo,
   ServoCatalogEntry,
@@ -190,6 +191,8 @@ export class TestBackend {
         id: "official-hd1910",
         name: "机器 0",
         bodyId: "official",
+        executionKind: "simulation",
+        modelKind: "hd1910-compatible",
         servoModel: "hd1910",
         simulation: simulationFor(this.catalog, "hd1910"),
         startupSelected: true,
@@ -204,6 +207,13 @@ export class TestBackend {
       return command === "plugin:window|is_maximized" ? false : null;
 
     switch (command) {
+      case "training_rounds":
+      case "training_publication_targets":
+        return [];
+      case "training_tasks":
+        return ["Mjlab-Velocity-Flat-MicroDuck", "Microduck-DeepMimic-Velstand-Flat-v1"];
+      case "training_task_configuration":
+        return taskConfiguration(stringValue(payloadRecord(payload).taskId, "taskId"));
       case "recording_list":
         return this.recordings.map((record) => ({ ...record }));
       case "diagnostic_tail":
@@ -218,15 +228,24 @@ export class TestBackend {
       case "frontend_diagnostic":
         return null;
       case "recording_start": {
-        const status = this.previewStatus ?? this.status;
-        if (!status?.activeBody) throw new Error("请先启动控制环");
-        const id = `recording-test-${this.recordings.length + 1}`;
+        const input = payloadRecord(payload);
+        const virtualMachineId = stringValue(input.virtualMachineId, "virtualMachineId");
+        const policy = this.policies.find((entry) => entry.id === input.policyId);
+        if (!policy?.cached || !policy.selected) throw new Error("请选择已缓存的 ONNX 策略");
+        if (this.previewStatus?.recording) throw new Error("采集已启动");
+        this.status = null;
+        this.openPreviewLoop(virtualMachineId);
+        this.previewPolicy(policy.id);
+        this.previewCommand(input.input);
+        this.previewStatus = { ...this.previewStatus!, recording: true };
+        const name = policy.name;
+        const id = `${name.replaceAll(" ", "-")}-test-${this.recordings.length + 1}`;
         const record: RecordingInfo = {
           id,
           appSessionId: "test",
-          duckId: status.activeBody.physicalMachineId ?? status.activeBody.virtualMachineId ?? "",
-          name: stringValue(payloadRecord(payload).name, "name") || id,
-          path: `logs/recordings/${id}`,
+          duckId: virtualMachineId,
+          name,
+          path: `recordings/${id}`,
           startedAtMs: Date.now(),
           endedAtMs: null,
           state: "recording",
@@ -235,7 +254,7 @@ export class TestBackend {
           error: null,
         };
         this.recordings.push(record);
-        return { ...record };
+        return cloneStatus(this.previewStatus);
       }
       case "recording_stop": {
         const record = this.recordings.find((candidate) => candidate.state === "recording");
@@ -243,13 +262,17 @@ export class TestBackend {
         record.state = "complete";
         record.frames = 2;
         record.endedAtMs = Date.now();
-        return { ...record };
+        this.previewStatus = null;
+        this.status = null;
+        return null;
       }
+      case "recording_reveal":
+        return null;
       case "recording_frames": {
         const status = this.previewStatus ?? this.status;
         if (!status) return [];
         const window = payloadRecord(payloadRecord(payload).window);
-        const rows: RecordingFrame[] = [0, 1].map((tick) => ({
+        const rows: RecordingPreviewFrame[] = [0, 1].map((tick) => ({
           recordingId: String(window.id),
           duckId: "official-hd1910",
           segmentId: 1,
@@ -258,6 +281,7 @@ export class TestBackend {
           controlStartedS: tick * 0.02,
           status: { ...status, tick },
           policy: null,
+          execution: null,
         }));
         return rows;
       }
@@ -380,10 +404,12 @@ export class TestBackend {
         };
       }
       case "policy_list":
+      case "policy_refresh":
         return this.policies.map((policy) => ({ ...policy }));
       case "policy_download":
         return this.downloadPolicy(stringValue(payloadRecord(payload).id, "id"));
       case "policy_select":
+        if (this.previewStatus?.recording) throw new Error("请先停止采集，再切换 ONNX");
         return this.selectPolicy(stringValue(payloadRecord(payload).id, "id"));
       case "policy_open_folder":
         return null;
@@ -756,7 +782,16 @@ export class TestBackend {
     if (!sameCensus(this.detectedCensus, found))
       throw new Error("physical machine identity is invalid");
     const hint = reconnectHint(input.reconnectHint);
+    const detectedModel = found[0]?.model;
+    const servoModel =
+      (detectedModel === "xl330" || detectedModel === "hd1910") &&
+      found.every((servo) => servo.model === detectedModel)
+        ? detectedModel
+        : null;
     const machine: PhysicalMachine = {
+      executionKind: "physical",
+      modelKind: servoModel,
+      servoModel,
       id: `physical-${this.physical.length + 1}`,
       name:
         typeof input.name === "string" && input.name.trim() ? input.name.trim() : "test-census-1-2",
@@ -815,11 +850,21 @@ export class TestBackend {
 
   private createVirtualMachine(value: unknown): VirtualMachine {
     const input = isRecord(value) ? value : {};
+    const { executionKind, modelKind, servoModel } = input;
+    if (
+      executionKind !== "simulation" ||
+      (!(servoModel === "xl330" && modelKind === "xl330") &&
+        !(servoModel === "hd1910" && (modelKind === "hd1910" || modelKind === "hd1910-compatible")))
+    ) {
+      throw new Error("invalid simulation selection");
+    }
     const machine: VirtualMachine = {
       id: `virtual-${this.virtual.length + 1}`,
       name: stringValue(input.name, "name"),
       bodyId: stringValue(input.bodyId, "bodyId"),
-      servoModel: input.servoModel === "xl330" ? "xl330" : "hd1910",
+      executionKind,
+      modelKind,
+      servoModel,
       simulation: {
         damping: numberValue(
           input.simulation && isRecord(input.simulation) ? input.simulation.damping : 0,
@@ -998,6 +1043,7 @@ export class TestBackend {
     this.status = {
       runtimeState: "running",
       hasExecution: input.access === "control",
+      recording: false,
       activeBody:
         input.access === "control"
           ? { virtualMachineId: null, physicalMachineId: String(input.physicalMachineId) }
@@ -1090,6 +1136,7 @@ export class TestBackend {
     this.previewStatus = {
       runtimeState: "running",
       hasExecution: true,
+      recording: false,
       activeBody: { virtualMachineId, physicalMachineId: null },
       simulation: null,
       readSources: [],
