@@ -272,6 +272,67 @@ fn spawn_training_reader(
         }
     });
 }
+/// Resolve a user-supplied path from the UI. Those paths are repo-relative
+/// (`vendor/microduck_rl`), but the process CWD depends on how the app was
+/// launched — a dev run starts in `apps/desktop/src-tauri` — so a bare
+/// `std::path::absolute` can land beside the binary, where no project exists
+/// and `uv run train` fails with "program not found". Try, in order, the
+/// build-time checkout root, the process CWD and its ancestors, and the
+/// executable directory's ancestors; the first base under which the path
+/// already exists as a directory wins. Paths that exist nowhere are rejected:
+/// silently creating an empty directory here only moves the failure into the
+/// spawned training program.
+fn resolve_user_path(label: &str, raw: &str) -> Result<std::path::PathBuf, String> {
+    let raw_path = std::path::Path::new(raw.trim());
+    if raw_path.is_absolute() {
+        if raw_path.is_dir() {
+            return Ok(raw_path.to_path_buf());
+        }
+        return Err(format!("{label}不存在：{}", raw_path.display()));
+    }
+    if let Some(resolved) = workspace_bases().into_iter().find_map(|base| {
+        let candidate = base.join(raw_path);
+        candidate.is_dir().then_some(candidate)
+    }) {
+        return Ok(resolved);
+    }
+    Err(format!(
+        "{label}不存在：{raw}（相对路径依次按仓库根目录、当前目录及其上级、程序所在目录解析）"
+    ))
+}
+
+fn workspace_bases() -> Vec<std::path::PathBuf> {
+    fn push(bases: &mut Vec<std::path::PathBuf>, base: &std::path::Path) {
+        if !bases.iter().any(|existing| existing == base) {
+            bases.push(base.to_path_buf());
+        }
+    }
+    let mut bases = Vec::new();
+    // The checkout root this binary was built from: the only base where the
+    // repo-relative defaults like `vendor/microduck_rl` exist. It is meaningless
+    // in an installed build, where the candidate simply never matches.
+    push(
+        &mut bases,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .expect("src-tauri sits three levels below the checkout root"),
+    );
+    if let Ok(cwd) = std::env::current_dir() {
+        for ancestor in cwd.ancestors() {
+            push(&mut bases, ancestor);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for ancestor in dir.ancestors() {
+            push(&mut bases, ancestor);
+        }
+    }
+    bases
+}
+
 pub(crate) fn start(
     state: &DesktopState,
     input: TrainingStartInput,
@@ -309,11 +370,15 @@ pub(crate) fn start(
             *process = None;
         }
     }
-    let working_dir = std::path::absolute(&input.working_dir)
-        .map_err(|error| format!("解析训练目录失败：{error}"))?;
-    if !working_dir.is_dir() {
-        return Err(format!("训练目录不存在：{}", working_dir.display()));
+    let mut input = input;
+    if let Some(dataset) = input.dataset_path.as_deref() {
+        input.dataset_path = Some(
+            resolve_user_path("教师数据集目录", dataset)?
+                .to_string_lossy()
+                .into_owned(),
+        );
     }
+    let working_dir = resolve_user_path("训练工作目录", &input.working_dir)?;
     let run_id = new_training_run_id();
     let metadata = training_metadata(state, &input, &run_id)?;
     let result_dir = training_runs_root(state.config_dir.as_deref()).join(&run_id);
@@ -327,7 +392,7 @@ pub(crate) fn start(
         .ok_or_else(|| "训练事件通道尚未初始化".to_owned())?;
     let mut args = input.args.clone();
     if let Some(dataset) = &input.dataset_path {
-        let dataset = std::path::absolute(dataset).map_err(|e| e.to_string())?;
+        let dataset = std::path::PathBuf::from(dataset);
         let manifest: serde_json::Value = serde_json::from_slice(
             &std::fs::read(dataset.join("dataset.json")).map_err(|e| e.to_string())?,
         )
@@ -483,4 +548,42 @@ pub(crate) fn status(state: &DesktopState) -> Result<Option<TrainingProgress>, S
         .lock()
         .map(|progress| progress.clone())
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_user_path;
+
+    #[test]
+    fn repo_relative_paths_resolve_against_the_checkout_root() {
+        // Cargo runs unit tests with the package dir as CWD, so this only
+        // passes through the build-time root candidate, not the CWD ones.
+        let resolved = resolve_user_path("训练工作目录", "vendor/microduck_rl").expect("resolved");
+        assert!(
+            resolved.ends_with("vendor/microduck_rl") && resolved.is_dir(),
+            "resolved to {resolved:?}"
+        );
+    }
+
+    #[test]
+    fn paths_missing_from_the_root_fall_back_to_the_process_cwd() {
+        // `src` exists under src-tauri (the test CWD) but not under the
+        // checkout root, so the root candidate is skipped.
+        let resolved = resolve_user_path("训练工作目录", "src").expect("resolved");
+        assert_eq!(resolved, std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
+    }
+
+    #[test]
+    fn absolute_paths_are_validated_not_created() {
+        let resolved =
+            resolve_user_path("训练工作目录", env!("CARGO_MANIFEST_DIR")).expect("resolved");
+        assert_eq!(resolved, std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
+        assert!(resolve_user_path("训练工作目录", "C:/no/such/dir").is_err());
+    }
+
+    #[test]
+    fn missing_relative_paths_are_rejected_with_the_tried_bases() {
+        let error = resolve_user_path("训练工作目录", "no/such/dir").expect_err("rejected");
+        assert!(error.contains("不存在"), "error was {error}");
+    }
 }
