@@ -50,6 +50,7 @@ type StageView = {
   }[];
   highlightBodies: number[];
   debug: boolean;
+  isolatedCamera?: boolean;
   tabs: { label: string; active: boolean; select: () => void }[];
 };
 
@@ -57,6 +58,7 @@ export const OfficialDuckStage = defineComponent(
   (props: {
     view: StageView;
     onReady: () => void;
+    onMeshesReady?: (scene: SceneInfo) => void;
     onDefaultPose: () => void;
     onSelectDuck: (index: number) => void;
   }) => {
@@ -90,9 +92,14 @@ export const OfficialDuckStage = defineComponent(
 
     watch([() => host.value, () => props.view.scene], ([element, scene]) => {
       if (!element || !scene) return;
+      const view = props.view.isolatedCamera ? viewer?.getView() : undefined;
       viewer?.dispose();
-      const instance = new DuckViewer(element, scene);
+      const instance = new DuckViewer(element, scene, !props.view.isolatedCamera);
       viewer = instance;
+      if (view) instance.setView(view);
+      void instance.ready.then(() => {
+        if (viewer === instance) props.onMeshesReady?.(scene);
+      });
       instance.onRender = () => {
         const { debug, markers, highlightBodies, labels } = props.view;
         if (debug) {
@@ -135,7 +142,10 @@ export const OfficialDuckStage = defineComponent(
         selectedServoId.value = typeof event.detail === "number" ? event.detail : null;
       }
     });
-    onScopeDispose(() => viewer?.dispose());
+    onScopeDispose(() => {
+      viewer?.dispose();
+      viewer = undefined;
+    });
 
     return () => (
       <section class={style.officialDuckStage}>
@@ -203,5 +213,5 @@ export const OfficialDuckStage = defineComponent(
       </section>
     );
   },
-  { props: ["view", "onReady", "onDefaultPose", "onSelectDuck"] },
+  { props: ["view", "onReady", "onMeshesReady", "onDefaultPose", "onSelectDuck"] },
 );

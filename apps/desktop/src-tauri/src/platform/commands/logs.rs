@@ -147,12 +147,11 @@ pub(crate) fn recording_stop(
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) fn recording_reveal(
+pub(crate) fn recording_open(
     state: State<'_, DesktopState>,
     id: String,
-    motion: bool,
 ) -> Result<(), String> {
-    crate::runtime::recordings::reveal_file(state.config_dir.as_deref(), &id, motion)
+    crate::runtime::recordings::open_archive(state.config_dir.as_deref(), &id)
 }
 
 #[tauri::command]

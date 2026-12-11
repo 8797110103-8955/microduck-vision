@@ -1,4 +1,4 @@
-import { buttonByText, mountApp, setupAppTests, viewerSetFrame } from "./app-harness";
+import { buttonByText, mountApp, setupAppTests, viewerFocus, viewerSetFrame } from "./app-harness";
 import { flushPromises } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 import { TestBackend } from "../bridge/test-backend";
@@ -106,6 +106,7 @@ describe("desktop frontend flow", () => {
     expect(wrapper.text()).not.toContain("参数沿用旧版舵机调试面板");
     expect(wrapper.text()).not.toContain("舵机参数");
     await wrapper.get('button[title="将视图聚焦到当前选中的模拟机"]').trigger("click");
+    expect(viewerFocus).toHaveBeenCalledOnce();
     await wrapper.get('button[title="将视图恢复到聚焦当前模拟机之前的位置"]').trigger("click");
     expect(wrapper.text()).not.toContain("安全状态");
     expect(wrapper.text()).not.toContain("目标位置");
@@ -113,6 +114,7 @@ describe("desktop frontend flow", () => {
     expect(wrapper.text()).not.toContain("场景姿态预览");
     const rangeRow = wrapper.findAll('[class*="rangeRow"]')[0];
     await rangeRow.findAll("button")[0].trigger("click");
+    expect(viewerFocus).toHaveBeenCalledOnce();
     expect(store.state.rangePreview?.[0]).toBeLessThan(0);
     await wrapper.get('button[title="切换到肢体绑定"]').trigger("click");
     expect(wrapper.get('button[title="切换到肢体范围"]')).toBeTruthy();
@@ -1063,17 +1065,13 @@ describe("desktop frontend flow", () => {
       expect(record.id).toMatch(/^Alpha-Walking-/);
       expect(wrapper.text()).toContain(record.name);
       expect(wrapper.text()).not.toContain("诊断事件");
-      await buttonByText(wrapper, "原始日志").trigger("click");
-      await buttonByText(wrapper, "动作轨迹数据").trigger("click");
+      await buttonByText(wrapper, "打开存档").trigger("click");
       await flushPromises();
       expect(
         backend.calls
-          .filter((call) => call.name === "recording_reveal")
+          .filter((call) => call.name === "recording_open")
           .map((call) => call.payload),
-      ).toEqual([
-        { id: record.id, motion: false },
-        { id: record.id, motion: true },
-      ]);
+      ).toEqual([{ id: record.id }]);
       wrapper.unmount();
       host.remove();
     },

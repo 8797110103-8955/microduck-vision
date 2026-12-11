@@ -82,24 +82,9 @@ export const LogsPage = defineComponent(() => {
             <div class={style.files}>
               <button
                 type="button"
-                onClick={() => void run(() => commands.recordingReveal(record.id, false))}
+                onClick={() => void run(() => commands.recordingOpen(record.id))}
               >
-                原始日志
-              </button>
-              <button
-                type="button"
-                onClick={() => void run(() => commands.recordingReveal(record.id, true))}
-              >
-                动作轨迹数据
-              </button>
-              <button
-                type="button"
-                aria-expanded={expanded.value === record.id}
-                onClick={() => {
-                  expanded.value = expanded.value === record.id ? "" : record.id;
-                }}
-              >
-                转换为 DeepMimic 训练数据
+                打开存档
               </button>
             </div>
             {expanded.value === record.id && (

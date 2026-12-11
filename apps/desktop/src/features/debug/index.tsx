@@ -633,7 +633,6 @@ export const DebugPage = defineComponent(() => {
       if (endpoint === "max") return range.maxRad ?? Math.PI;
       return 0;
     });
-    requestDuckFocus();
   };
   const toggleRangeView = () => {
     if (rangeView.value) {

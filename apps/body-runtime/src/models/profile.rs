@@ -189,6 +189,7 @@ pub struct BodyExecutionProfile {
 
 impl BodyExecutionProfile {
     pub(crate) fn finalize(mut self) -> Result<Self, String> {
+        self.execution_fingerprint.clear();
         self.execution_fingerprint = format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&self).map_err(|error| error.to_string())?,)

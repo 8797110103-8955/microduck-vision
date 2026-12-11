@@ -57,17 +57,18 @@ export class DuckViewer {
   );
   private readonly mujocoUp = new THREE.Vector3(0, 0, 1);
   private readonly yawRotation = new THREE.Quaternion();
-  private viewRestored = false;
   private defaultFocused = false;
   private meshesReady = false;
   private disposed = false;
   private previousFocusedView: ViewState | null = null;
 
   onRender: (() => void) | null = null;
+  readonly ready: Promise<void>;
 
   constructor(
     private host: HTMLElement,
     private info: SceneInfo,
+    private persistCamera = true,
   ) {
     this.baseHeight = n(info.model.trunkHeight);
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -87,8 +88,9 @@ export class DuckViewer {
     };
     this.renderer.domElement.style.touchAction = "none";
     this.renderer.domElement.addEventListener("contextmenu", this.preventContextMenu);
-    this.viewRestored = this.restoreView();
+    this.defaultFocused = this.persistCamera && this.restoreView();
     this.controls.addEventListener("end", this.saveView);
+    this.controls.addEventListener("start", this.keepView);
 
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8577, 2.2));
     const sun = new THREE.DirectionalLight(0xffffff, 1.6);
@@ -100,7 +102,7 @@ export class DuckViewer {
     this.setRootYaw(this.root, 0);
     this.root.position.y = this.baseHeight;
     this.scene.add(this.root);
-    this.build();
+    this.ready = this.build();
     // Every machine needs articulation before its first render, including machines that
     // never receive telemetry. A live frame must never become another duck's rest pose.
     this.setFrame(info.defaultFrame);
@@ -146,7 +148,7 @@ export class DuckViewer {
         );
       }
     });
-    void Promise.allSettled(pending).then(() => {
+    return Promise.allSettled(pending).then(() => {
       if (this.disposed) return;
       this.syncGhostGeometry();
       this.groundDefaultPose();
@@ -253,10 +255,21 @@ export class DuckViewer {
     this.saveView();
   }
 
-  private focusDuck(adjustDistance: boolean, alignLeftHalf = false) {
+  getView(): ViewState {
+    return { camera: this.camera.position.clone(), target: this.controls.target.clone() };
+  }
+
+  setView(view: ViewState) {
+    this.camera.position.copy(view.camera);
+    this.controls.target.copy(view.target);
+    this.controls.update();
+    this.keepView();
+  }
+
+  private focusDuck(adjustDistance: boolean, alignLeftHalf = false, reference?: THREE.Box3) {
     const root = this.rootForDuck(this.selectedDuckIndex);
     root.updateMatrixWorld(true);
-    const bounds = new THREE.Box3().setFromObject(root);
+    const bounds = reference ?? new THREE.Box3().setFromObject(root);
     if (bounds.isEmpty()) return;
     const center = bounds.getCenter(new THREE.Vector3());
     const direction = this.camera.position.clone().sub(this.controls.target);
@@ -567,8 +580,22 @@ export class DuckViewer {
     this.renderer.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    if (this.meshesReady && !this.defaultFocused) this.focusDuck(true, true);
+    if (this.meshesReady && !this.defaultFocused) {
+      if (this.persistCamera) {
+        this.focusDuck(true, true);
+      } else {
+        const bounds = new THREE.Box3(
+          new THREE.Vector3(-0.13, 0, -0.13),
+          new THREE.Vector3(0.13, 0.24, 0.13),
+        );
+        this.focusDuck(true, true, bounds);
+      }
+    }
   }
+
+  private keepView = () => {
+    this.defaultFocused = true;
+  };
 
   private restoreView = () => {
     let restored = false;
@@ -577,14 +604,10 @@ export class DuckViewer {
       if (!raw) return false;
       const saved: unknown = JSON.parse(raw);
       if (!isRecord(saved)) return false;
-      if (finiteVector(saved.camera)) {
-        this.camera.position.fromArray(saved.camera);
-        restored = true;
-      }
-      if (finiteVector(saved.target)) {
-        this.controls.target.fromArray(saved.target);
-        restored = true;
-      }
+      if (!finiteVector(saved.camera) || !finiteVector(saved.target)) return false;
+      this.camera.position.fromArray(saved.camera);
+      this.controls.target.fromArray(saved.target);
+      restored = true;
       this.controls.update();
     } catch {
       // A stale or unavailable browser cache should not prevent the viewport from loading.
@@ -593,6 +616,7 @@ export class DuckViewer {
   };
 
   private saveView = () => {
+    if (!this.persistCamera) return;
     try {
       window.localStorage.setItem(
         DuckViewer.viewStorageKey,
@@ -629,6 +653,7 @@ export class DuckViewer {
     this.saveView();
     cancelAnimationFrame(this.raf);
     this.resize.disconnect();
+    this.controls.removeEventListener("start", this.keepView);
     this.controls.removeEventListener("end", this.saveView);
     this.controls.dispose();
     this.renderer.domElement.removeEventListener("contextmenu", this.preventContextMenu);

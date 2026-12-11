@@ -266,7 +266,7 @@ export class TestBackend {
         this.status = null;
         return null;
       }
-      case "recording_reveal":
+      case "recording_open":
         return null;
       case "recording_frames": {
         const status = this.previewStatus ?? this.status;

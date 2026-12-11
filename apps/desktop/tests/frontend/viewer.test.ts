@@ -114,38 +114,59 @@ describe("duck world coordinates", () => {
     vi.unstubAllGlobals();
   });
 
-  function loadFootMesh() {
+  function loadFootMesh(persistCamera = true, saved = false) {
     viewer.dispose();
     const host = document.createElement("div");
     Object.defineProperties(host, { clientWidth: { value: 1200 }, clientHeight: { value: 800 } });
-    // A saved pan should not override startup's focus on the selected duck.
-    localStorage.setItem(
-      "microduck-vision.viewer.view",
-      JSON.stringify({ camera: [9, 6, 9], target: [8, 5, 8] }),
+    if (saved)
+      localStorage.setItem(
+        "microduck-vision.viewer.view",
+        JSON.stringify({ camera: [9, 6, 9], target: [8, 5, 8] }),
+      );
+    else localStorage.clear();
+    viewer = new DuckViewer(
+      host,
+      {
+        meshDir: "",
+        defaultFrame: {
+          bodies: [
+            [0, 0, 0, 1, 0, 0, 0],
+            [0.2, 0, -0.1, 1, 0, 0, 0],
+          ],
+          markers: [],
+        },
+        model: {
+          trunkHeight: 0.125,
+          joints: [],
+          headCamera: null,
+          bodies: [
+            { name: "trunk", geoms: [] },
+            {
+              name: "foot",
+              geoms: [{ mesh: "foot.stl", pos: [0, 0, 0], quat: [1, 0, 0, 0], rgba: [1, 1, 1, 1] }],
+            },
+          ],
+        },
+      },
+      persistCamera,
     );
-    viewer = new DuckViewer(host, {
-      meshDir: "",
-      defaultFrame: {
-        bodies: [
-          [0, 0, 0, 1, 0, 0, 0],
-          [0.2, 0, -0.1, 1, 0, 0, 0],
-        ],
-        markers: [],
-      },
-      model: {
-        trunkHeight: 0.125,
-        joints: [],
-        headCamera: null,
-        bodies: [
-          { name: "trunk", geoms: [] },
-          {
-            name: "foot",
-            geoms: [{ mesh: "foot.stl", pos: [0, 0, 0], quat: [1, 0, 0, 0], rgba: [1, 1, 1, 1] }],
-          },
-        ],
-      },
-    });
   }
+
+  it("frames recorded playback independently of moving poses and the saved debug camera", async () => {
+    loadFootMesh(false, true);
+    viewer.setSimulationFrame(simulation(10, 20, 0.4), true);
+    await viewer.ready;
+    const view = viewer.getView();
+    expect(view.target.length()).toBeLessThan(0.3);
+    expect(bodyPosition(0, 0).x).toBeCloseTo(10);
+    viewer.setSimulationFrame(simulation(-10, -20, -0.4), true);
+    renderFrame?.();
+    expect(bodyPosition(0, 0).x).toBeCloseTo(-10);
+    expect(viewer.getView()).toEqual(view);
+    expect(JSON.parse(localStorage.getItem("microduck-vision.viewer.view")!).target).toEqual([
+      8, 5, 8,
+    ]);
+  });
 
   it("grounds default feet while preserving explicit scene height and native physics height", async () => {
     loadFootMesh();

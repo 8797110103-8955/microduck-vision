@@ -13,8 +13,20 @@ fn main() -> io::Result<()> {
 
     fs::create_dir_all(output)?;
     let staged = output.join(&executable);
+    let mut executable = fs::File::open(profile.join(executable))?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // A running release must fail before its Python sidecar is changed.
+        options.share_mode(0);
+    }
+    let mut destination = options.open(&staged)?;
     python_package::copy_bundle(&profile.join("python"), &output.join("python"))?;
-    fs::copy(profile.join(executable), &staged)?;
+    destination.set_len(0)?;
+    io::copy(&mut executable, &mut destination)?;
+    destination.set_permissions(executable.metadata()?.permissions())?;
     println!("Desktop release: {}", staged.display());
     Ok(())
 }

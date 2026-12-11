@@ -1,5 +1,5 @@
 import { computed, defineComponent, onMounted, onScopeDispose, ref, watch } from "vue";
-import type { LoopStatus, TrainingFrame } from "../../generated/types";
+import type { LoopStatus, SceneInfo, TrainingFrame } from "../../generated/types";
 import * as commands from "../../generated/types";
 import { type DisplayFrame, OfficialDuckStage } from "../components/duck-stage";
 import { pruneWorldCache, useDesktopStore } from "../store";
@@ -36,11 +36,15 @@ export function physicalMarkerState(
 }
 
 export const SceneStage = defineComponent(
-  (props: { status?: LoopStatus; training?: TrainingFrame | null }) => {
+  (props: {
+    status?: LoopStatus;
+    training?: TrainingFrame | null;
+    onMeshesReady?: (scene: SceneInfo) => void;
+  }) => {
     const store = useDesktopStore();
     const viewerReady = ref(false);
     const scene = ref<Awaited<ReturnType<typeof commands.officialSceneModel>> | null>(null);
-    const frame = ref<DisplayFrame>();
+    const kinematicFrame = ref<DisplayFrame>();
     const debug = computed(() => store.state.tab === "debug");
     const activeLoop = computed(() => props.status);
     const previewPhysicalId = computed(() =>
@@ -67,6 +71,10 @@ export const SceneStage = defineComponent(
     const displayFrame = computed(() =>
       displayingSimulation.value ? activeLoop.value?.simulation?.frame : undefined,
     );
+    const frame = computed<DisplayFrame | undefined>(() => {
+      const simulation = displayingSimulation.value ? activeLoop.value?.simulation : undefined;
+      return simulation ? { kind: "simulation", value: simulation } : kinematicFrame.value;
+    });
     const debugSource = computed(() =>
       activeLoop.value?.readSources.find((source) => source.id === mappedMachine.value?.id),
     );
@@ -104,6 +112,7 @@ export const SceneStage = defineComponent(
     );
     let frameRequestInFlight = false;
     let diagnosedPoseContext: string | null = null;
+    let kinematicContext: string | null = null;
     let pendingFramePositions: number[] | null = null;
     let stageActive = true;
 
@@ -221,13 +230,17 @@ export const SceneStage = defineComponent(
       const simulation = displayingSimulation.value ? activeLoop.value?.simulation : undefined;
       if (simulation) {
         pendingFramePositions = null;
-        frame.value = { kind: "simulation", value: simulation };
         return;
       }
       // Reopening a read source temporarily has no sample. Keep the last real pose;
       // synthesizing zero angles here makes the whole body jump during a direction edit.
       if (positions.length !== JOINT_COUNT) {
         pendingFramePositions = null;
+        if (kinematicContext !== frameContext.value) {
+          kinematicFrame.value = scene.value
+            ? { kind: "kinematic", value: scene.value.defaultFrame }
+            : undefined;
+        }
         return;
       }
       if (frameRequestInFlight) {
@@ -243,7 +256,8 @@ export const SceneStage = defineComponent(
         const markerFrame = officialJointNames.map(
           (_, index) => rawFrame.markers[index] ?? [0, 0, 0],
         );
-        frame.value = { kind: "kinematic", value: { ...rawFrame, markers: markerFrame } };
+        kinematicFrame.value = { kind: "kinematic", value: { ...rawFrame, markers: markerFrame } };
+        kinematicContext = context;
         if (
           debug.value &&
           viewerReady.value &&
@@ -328,6 +342,7 @@ export const SceneStage = defineComponent(
         markers: [],
         highlightBodies: [],
         debug: false,
+        isolatedCamera: true,
         tabs: tabs.value,
       };
     });
@@ -357,6 +372,7 @@ export const SceneStage = defineComponent(
     return () => (
       <OfficialDuckStage
         view={props.training === undefined ? view.value : trainingView.value}
+        onMeshesReady={props.onMeshesReady}
         onReady={() => {
           viewerReady.value = true;
           void refreshFrame(activePositions.value ?? []);
@@ -374,5 +390,5 @@ export const SceneStage = defineComponent(
       />
     );
   },
-  { props: ["status", "training"] },
+  { props: ["status", "training", "onMeshesReady"] },
 );

@@ -9,9 +9,11 @@ import type { TestBackend } from "../bridge/test-backend";
 const viewerSetFrame = vi.hoisted(() => vi.fn());
 const viewerSetSimulationFrame = vi.hoisted(() => vi.fn());
 const viewerSetWorldPose = vi.hoisted(() => vi.fn());
+const viewerFocus = vi.hoisted(() => vi.fn());
 
 vi.mock("../../src/components/duck-stage/viewer", () => ({
   DuckViewer: class {
+    ready = Promise.resolve();
     onRender: (() => void) | null = null;
     dispose() {}
     markerScreen() {
@@ -26,12 +28,16 @@ vi.mock("../../src/components/duck-stage/viewer", () => ({
     pickDuck() {
       return 1;
     }
-    focusCurrentDuck() {}
+    getView() {
+      return undefined;
+    }
+    setView() {}
+    focusCurrentDuck = viewerFocus;
     restorePreviousView() {}
   },
 }));
 
-export { viewerSetFrame, viewerSetSimulationFrame, viewerSetWorldPose };
+export { viewerFocus, viewerSetFrame, viewerSetSimulationFrame, viewerSetWorldPose };
 
 export function buttonByText(wrapper: VueWrapper, text: string) {
   const button = wrapper.findAll("button").find((candidate) => candidate.text() === text);
@@ -57,6 +63,7 @@ export function setupAppTests() {
     document.body.innerHTML = "";
     localStorage.clear();
     viewerSetFrame.mockClear();
+    viewerFocus.mockClear();
     viewerSetSimulationFrame.mockClear();
     viewerSetWorldPose.mockClear();
   });

@@ -506,15 +506,13 @@ pub(crate) fn recording_name(config: Option<&Path>, id: &str) -> Result<String, 
     Ok(info.name)
 }
 
-pub(crate) fn reveal_file(config: Option<&Path>, id: &str, motion: bool) -> Result<(), String> {
-    let file = if motion {
-        "motion.jsonl"
-    } else {
-        "runtime.mcap"
-    };
-    let path = recording_path(config, id)?.join(file);
-    tauri_plugin_opener::reveal_item_in_dir(path)
-        .map_err(|error| format!("定位采集文件失败：{error}"))
+pub(crate) fn open_archive(config: Option<&Path>, id: &str) -> Result<(), String> {
+    let path = recording_path(config, id)?;
+    if !path.is_dir() {
+        return Err("采集存档不存在".into());
+    }
+    tauri_plugin_opener::open_path(path, None::<&str>)
+        .map_err(|error| format!("打开采集存档失败：{error}"))
 }
 
 pub(crate) fn list(

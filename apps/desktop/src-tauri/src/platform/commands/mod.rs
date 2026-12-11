@@ -28,7 +28,7 @@ pub(crate) fn command_builder<R: tauri::Runtime>() -> Builder<R> {
             logs::recording_list,
             logs::recording_start,
             logs::recording_stop,
-            logs::recording_reveal,
+            logs::recording_open,
             logs::recording_frames,
             logs::recording_compare,
             logs::recording_export,
