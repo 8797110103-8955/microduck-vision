@@ -1,13 +1,11 @@
 """Product task provider for recorded XL330 groundcontact/backlash motion."""
 
 from copy import deepcopy
-import json
-from pathlib import Path
+from functools import cache
 
-from .motion import ReferenceMotion
-from .reset import validate_history
+from training.parameters import option
 
-from .recipe import default_recipe, resolved_recipe
+from .recipe import default_recipe
 
 TASK_ID = "Microduck-DeepMimic-Velstand-Flat-v1"
 
@@ -115,123 +113,38 @@ def make_rl_cfg():
     return cfg
 
 
-def register_tasks():
-    from mjlab.tasks.registry import list_tasks, register_mjlab_task
+@cache
+def _runner():
     from mjlab.tasks.velocity.rl import VelocityOnPolicyRunner
 
     class ReferenceRunner(VelocityOnPolicyRunner):
         def learn(self, num_learning_iterations, init_at_random_ep_len=False):
             return super().learn(num_learning_iterations, init_at_random_ep_len=False)
 
-    if TASK_ID not in list_tasks():
-        register_mjlab_task(TASK_ID, make_env_cfg(), make_env_cfg(), make_rl_cfg(), ReferenceRunner)
+    return ReferenceRunner
 
 
-def validate_config(cfg):
-    from mjlab.rl import RslRlPpoAlgorithmCfg
+def register_tasks():
+    from mjlab.tasks.registry import list_tasks, load_runner_cls, register_mjlab_task
 
-    if (type(cfg.agent.algorithm) is not RslRlPpoAlgorithmCfg or cfg.agent.algorithm.class_name != "PPO"
-            or cfg.agent.resume or cfg.wandb_run_path is not None):
-        raise ValueError("DeepMimic requires randomly initialized actor/critic and plain PPO without checkpoint BC")
-    if cfg.env.sim.mujoco.timestep != 0.005 or cfg.env.decimation != 4:
-        raise ValueError("DeepMimic requires 5 ms physics and 20 ms control")
-    if cfg.agent.seed < 0:
-        raise ValueError("DeepMimic seed must be nonnegative")
-    twist = cfg.env.commands["twist"]
-    if (twist.ranges.lin_vel_x != (0.15, 0.15) or twist.ranges.lin_vel_y != (0.0, 0.0)
-            or twist.ranges.ang_vel_z != (0.0, 0.0) or twist.heading_command
-            or any(getattr(twist, name) != 0 for name in (
-                "rel_standing_envs", "rel_heading_envs", "rel_turn_in_place_envs",
-                "rel_world_envs", "rel_forward_envs", "init_velocity_prob"))):
-        raise ValueError("DeepMimic requires a constant body-frame [0.15, 0, 0] twist")
+    if TASK_ID in list_tasks() and load_runner_cls(TASK_ID) is _runner():
+        return
+    play = make_env_cfg()
+    play.scene.num_envs = 64
+    register_mjlab_task(TASK_ID, make_env_cfg(), play, make_rl_cfg(), _runner())
 
 
-def write_recipe(cfg, profile, run_dir):
-    import json
-    import os
-    import torch
-
-    reference = cfg.env.events.get("initialize_reference")
-    result = resolved_recipe(cfg, reference.params["recipe"] if reference is not None else None)
-    initialization = run_dir / "initialization.json"
-    if initialization.is_file():
-        parent = json.loads(initialization.read_bytes())
-        result["initialization"] = parent["mode"]
-        result["parent_checkpoint_sha256"] = parent["checkpoint_sha256"]
-    elif "walking_plan" in result:
-        result["initialization"] = "teacher_actor_random_critic"
-    result["target_execution_fingerprint"] = profile.execution["execution_fingerprint"]
-    result["target_model_kind"] = profile.model_kind
-    result["runtime"] = {
-        "torch": torch.__version__, "cuda": torch.version.cuda,
-        "uv_no_sync": os.environ.get("UV_NO_SYNC") == "1",
-    }
-    (run_dir / "deepmimic-recipe.json").write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf-8")
-
-
-class TrainingBinding:
-    def __init__(self, cfg, bundle, description, *, expected_hash=None, baseline=False):
-        from training.runtime import describe_value
-
-        self.motion = ReferenceMotion(bundle)
-        manifest = self.motion.manifest
-        if expected_hash is not None and expected_hash != self.motion.manifest_sha256:
-            raise ValueError("DeepMimic bundle manifest changed after selection")
-        body = manifest["body"]
-        if (body["model_kind"] != "xl330" or body["robot_xml"] != description["robot_xml"]
-                or body["robot_sha256"] != description["robot_sha256"]
-                or not description["requires_backlash"]
-                or manifest["timing"]["control_s"] != description["periods"]["control_s"]
-                or manifest["timing"]["physics_s"] != description["periods"]["physics_s"]
-                or manifest["joint_names"] != [joint for joint in description["robot_joints"] if joint is not None]):
-            raise ValueError("DeepMimic bundle body, periods or joint order does not match the task")
-        self.recipe = resolved_recipe(cfg)
-        self.method = "ppo-baseline" if baseline else "deepmimic"
-        if baseline:
-            for options in self.recipe["reference"].values():
-                options["weight"] = 0.0
-            self.recipe["reset"]["reference_probability"] = 0.0
-        actuator = cfg.env.scene.entities["robot"].articulation.actuators[0]
-        validate_history(self.motion, actuator.delay_max_lag, cfg.env.decimation, self.recipe)
-        self.snapshot = {
-            "training_method": self.method,
-            "bundle_directory": str(Path(bundle).resolve()),
-            "bundle_manifest_sha256": self.motion.manifest_sha256,
-            "clip_sha256": manifest["clip"]["sha256"],
-            "bundle_manifest": manifest,
-            "task": description,
-            "recipe": self.recipe,
-            "agent": describe_value(cfg.agent),
-        }
-
-    def describe(self, run_dir):
-        from training.runtime import write_snapshot
-
-        write_snapshot(Path(run_dir) / "deepmimic-described-input.json", self.snapshot)
-
-    def install(self, cfg, profile, run_dir):
-        from training.runtime import describe_value
-        from .state import install_reference
-        
-        run_dir = Path(run_dir)
-        from training.runtime import verify_snapshot
-
-        verify_snapshot(run_dir / "deepmimic-described-input.json", self.snapshot)
-        body = self.motion.manifest["body"]
-        if (profile.model_kind != "xl330" or any(
-            body[key] != profile.execution["body"][key] for key in ("id", "version", "source_hash")
-        )):
-            raise ValueError("DeepMimic source and target body identities differ")
-        install_reference(cfg, self.snapshot["bundle_directory"], run_dir, recipe=self.recipe)
-        write_recipe(cfg, profile, run_dir)
-        metadata = {
-            **self.snapshot,
-            "recipe": json.loads((run_dir / "deepmimic-recipe.json").read_bytes()),
-            "target_execution_fingerprint": profile.execution["execution_fingerprint"],
-            "target_execution_profile": profile.execution,
-            "target_backend": profile.backend,
-            "agent": describe_value(cfg.agent),
-        }
-        (run_dir / "training-metadata.json").write_text(
-            json.dumps(metadata, indent=2, allow_nan=False), encoding="utf-8",
-        )
+def add_options(parser=None):
+    reference = parser.add_mutually_exclusive_group() if parser is not None else None
+    plan = parser.add_mutually_exclusive_group() if parser is not None else None
+    return [
+        option(reference, "--deepmimic-clip", "path", help="saved recording clip directory"),
+        option(reference, "--deepmimic-recording", "text", help="complete desktop recording ID"),
+        option(reference, "--deepmimic-bundle", "path", help="prepared reference motion bundle"),
+        option(parser, "--deepmimic-playback", "text", choices=("finite", "cyclic"),
+               help="playback for a recording clip (defaults to finite)"),
+        option(parser, "--deepmimic-manifest-sha256", "text", help="hash of the selected reference manifest"),
+        option(parser, "--deepmimic-baseline", "boolean", default=False, help="run the PPO baseline"),
+        option(plan, "--deepmimic-plan", "path", help="walking plan for the imitation run"),
+        option(plan, "--deepmimic-inline-plan", "text", help="walking plan JSON with an absolute teacher ONNX path"),
+    ]

@@ -2,8 +2,6 @@ pub use microduck_training::tasks::TaskConfiguration;
 use serde::{Deserialize, Serialize};
 
 pub use microduck_training::deepmimic::{
-    BundleSummary as DeepMimicBundleSummary, ConversionJob as DeepMimicConversionJob,
-    ConversionRequest as DeepMimicConversionRequest, ScanReport as DeepMimicScanReport,
     TrainingOptions as DeepMimicTrainingOptions, TrainingProvenance as DeepMimicTrainingProvenance,
 };
 
@@ -61,6 +59,78 @@ pub struct RecordingPreviewFrame {
     #[serde(flatten)]
     pub frame: RecordingFrame,
     pub execution: Option<RecordingExecution>,
+}
+
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingClipPreview {
+    pub scene: SceneInfo,
+    pub frames: Vec<RecordingClipFrame>,
+}
+
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingClipFrame {
+    pub time_s: f64,
+    pub trunk_position: [f64; 3],
+    pub trunk_quaternion: [f64; 4],
+    pub frame: SceneFrame,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct RecordingClipRequest {
+    pub recording_id: String,
+    pub interval_id: String,
+    pub start_s: f64,
+    pub end_s: f64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct RecordingClip {
+    pub id: String,
+    pub name: String,
+    pub recording_id: String,
+    pub body_id: String,
+    pub model_kind: String,
+    pub control_s: f64,
+    pub frames: u32,
+    pub duration_s: f64,
+}
+
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct RecordingClipScan {
+    pub recording_id: String,
+    pub mcap_sha256: String,
+    pub intervals: Vec<RecordingClipInterval>,
+    pub frames_read: u32,
+    pub excluded_reasons: std::collections::BTreeMap<String, u32>,
+    pub read_failure: Option<RecordingReadFailure>,
+}
+
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct RecordingClipInterval {
+    pub id: String,
+    pub body_id: String,
+    pub model_kind: String,
+    pub control_s: f64,
+    pub segment_id: u32,
+    #[specta(type = f64)]
+    pub execution_generation: u64,
+    pub first_frame: u32,
+    pub last_frame: u32,
+    pub first_simulation_s: f64,
+    pub last_simulation_s: f64,
+    pub frames: u32,
+    pub excluded_reasons: std::collections::BTreeMap<String, u32>,
+}
+
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct RecordingReadFailure {
+    #[specta(type = f64)]
+    pub bytes_read: u64,
+    pub last_reliable_frame: Option<u32>,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -174,7 +244,7 @@ pub struct RoundSummary {
     pub checkpoints: Vec<Checkpoint>,
 }
 
-#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TrainingStartInput {
     #[serde(default)]
@@ -287,10 +357,18 @@ pub struct TrainingPreviewInput {
     pub steps: Option<u32>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TemporaryOnnxInput {
+    pub run_id: String,
+    pub checkpoint_id: String,
+    pub virtual_machine_id: String,
+}
+
 #[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TrainingPreviewReport {
-    pub directory: String,
+    pub log_path: String,
     pub run_id: String,
     pub checkpoint_id: String,
     pub policy_sha256: String,
@@ -899,12 +977,16 @@ pub enum LoopAction {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PolicyCommand {
     pub slot: Option<String>,
     pub encoding: Option<String>,
     pub idle: Option<[f64; 3]>,
+    /// Initial operator command. An explicit zero command still reaches the policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<[specta_typescript::Number; 3]>)]
+    pub default_twist: Option<[f64; 3]>,
     pub twist: Option<String>,
     pub head: Option<String>,
     pub body: Option<String>,

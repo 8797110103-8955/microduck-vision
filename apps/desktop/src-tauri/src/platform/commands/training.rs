@@ -5,8 +5,8 @@ use tauri::{Manager, State};
 use crate::runtime::session::state::DesktopState;
 use crate::training::process as service;
 use crate::types::{
-    TaskConfiguration, TeacherEvaluationInput, TrainingPreview, TrainingPreviewInput,
-    TrainingProgress, TrainingStartInput,
+    TaskConfiguration, TeacherEvaluationInput, TemporaryOnnxInput, TrainingPreview,
+    TrainingPreviewInput, TrainingProgress, TrainingStartInput,
 };
 
 #[tauri::command]
@@ -107,6 +107,19 @@ pub(crate) async fn training_preview(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn training_add_temporary_onnx(
+    state: State<'_, DesktopState>,
+    input: TemporaryOnnxInput,
+) -> Result<crate::types::PolicyEntry, String> {
+    let app = state.app_handle.lock().map_err(|error| error.to_string())?
+        .clone().ok_or("策略通道尚未初始化")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::runtime::policy::temporary::add(app.state::<DesktopState>().inner(), input)
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

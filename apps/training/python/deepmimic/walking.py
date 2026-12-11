@@ -7,9 +7,17 @@ from pathlib import Path
 
 
 class WalkingPlan:
-    def __init__(self, path, motion):
-        document = json.loads(path.read_bytes())
-        self.teacher = (path.parent / document["teacher_onnx"]).read_bytes()
+    def __init__(self, source, motion):
+        self.inline_source = source.encode("utf-8") if isinstance(source, str) else None
+        data = self.inline_source if self.inline_source is not None else source.read_bytes()
+        document = json.loads(data)
+        self.sha256 = hashlib.sha256(data).hexdigest()
+        teacher = Path(document["teacher_onnx"])
+        if self.inline_source is None:
+            teacher = source.parent / teacher
+        elif not teacher.is_absolute():
+            raise ValueError("an inline DeepMimic walking plan requires an absolute teacher ONNX path")
+        self.teacher = teacher.read_bytes()
         self.teacher_sha256 = hashlib.sha256(self.teacher).hexdigest()
         if self.teacher_sha256 != motion.manifest["source"]["onnx_sha256"]:
             raise ValueError("initializing ONNX must be the teacher recorded in the action bundle")
@@ -24,8 +32,7 @@ class WalkingPlan:
         self.actions = motion.arrays["teacher_action"].numpy()
 
     def configure(self, cfg, binding):
-        # The describe snapshot records the registered task. Save the actual recipe
-        # separately after applying the experiment settings.
+        # Apply the same plan before capturing both the describe and run snapshots.
         binding.recipe = deepcopy(binding.recipe)
         binding.recipe["walking_plan"] = {
             "teacher_onnx_sha256": self.teacher_sha256,
@@ -45,8 +52,6 @@ class WalkingPlan:
         cfg.agent.algorithm.entropy_coef = 0.001
 
     def initialize(self, actor, *, from_teacher):
-        import torch
-
         normalizer = actor.obs_normalizer
         # The input scaling was learned by the recorded teacher. Keep it fixed
         # through PPO even as the reference-state reset mixture changes.
@@ -54,36 +59,9 @@ class WalkingPlan:
         if not from_teacher:
             return None
         import numpy as np
-        import onnx
-        import onnxruntime as ort
+        from training.actor_transfer import transfer_onnx_actor
 
-        model = onnx.load_model_from_string(self.teacher)
-        nodes = list(model.graph.node)
-        if [node.op_type for node in nodes] != ["Sub", "Div", "Gemm", "Elu", "Gemm", "Elu", "Gemm", "Elu", "Gemm"]:
-            raise ValueError("unsupported teacher network for walking initialization")
-        weights = {item.name: onnx.numpy_helper.to_array(item).copy() for item in model.graph.initializer}
-        mean, divide = (weights[node.input[1]] for node in nodes[:2])
-        layers = [layer for layer in actor.mlp if isinstance(layer, torch.nn.Linear)]
-        parameters = [weights[name] for node in nodes if node.op_type == "Gemm" for name in node.input[1:]]
-        targets = [value for layer in layers for value in (layer.weight, layer.bias)]
-        with torch.no_grad():
-            for target, parameter in zip(targets, parameters, strict=True):
-                target.copy_(torch.as_tensor(parameter, device=target.device))
-            normalizer._mean.copy_(torch.as_tensor(mean, device=normalizer._mean.device))
-            normalizer._std.copy_(torch.as_tensor(divide, device=normalizer._std.device) - normalizer.eps)
-            normalizer._var.copy_(normalizer._std.square())
-            # Deployment evaluates the exported graph on CPU. CUDA training may
-            # use lower-precision matrix math and is not the transfer oracle.
-            obs = torch.from_numpy(self.observations)
-            transferred = deepcopy(actor.mlp).cpu()(deepcopy(normalizer).cpu()(obs)).numpy()
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = 1
-        session = ort.InferenceSession(self.teacher, sess_options=options, providers=["CPUExecutionProvider"])
-        name = session.get_inputs()[0].name
-        expected = np.concatenate([session.run(None, {name: row[None, :]})[0] for row in self.observations])
-        transfer_error = float(np.max(np.abs(transferred - expected)))
-        if not np.allclose(transferred, expected, atol=1e-5, rtol=1e-5):
-            raise ValueError(f"transferred teacher actor does not reproduce the source graph: {transfer_error:g}")
+        expected, transfer_error = transfer_onnx_actor(actor, self.teacher, self.observations)
         if not np.allclose(expected, self.actions, atol=1e-4, rtol=1e-4):
             raise ValueError("teacher ONNX does not reproduce actions from the recorded observations")
         return {

@@ -9,8 +9,21 @@ from functools import partial
 from pathlib import Path
 
 
+DEFAULT_NUM_ENVS = 6912
+
+
 def _name(value):
     return f"{value.__module__}.{value.__qualname__}"
+
+
+def observation_slice(manager, group, term):
+    offset = 0
+    for name, shape in zip(manager.active_terms[group], manager.group_obs_term_dim[group], strict=True):
+        width = math.prod(shape)
+        if name == term:
+            return slice(offset, offset + width)
+        offset += width
+    raise ValueError(f"Missing {group}/{term} observation")
 
 
 def describe_value(value):
@@ -42,7 +55,7 @@ def describe_value(value):
     raise ValueError(f"unsupported task description field {_name(type(value))}")
 
 
-def describe_task(task_id, env_cfg, joint_order):
+def describe_task(task_id, env_cfg, joint_order, *, source_spec_factory=None):
     from mjlab.envs.mdp.actions import JointPositionActionCfg
     from mjlab.utils.lab_api.string import resolve_matching_names
     from mjlab.utils.spec import get_non_free_joints
@@ -62,9 +75,12 @@ def describe_task(task_id, env_cfg, joint_order):
         robot_sources.get_rollers_backlash_spec: robot_sources.MICRODUCK_GROUNDCONTACT_ROLLERS_BACKLASH_XML,
     }
     robot = env_cfg.scene.entities.get("robot")
-    if robot is None or robot.spec_fn not in variants:
+    if robot is None:
         raise ValueError(f"task {task_id} has no supported official robot entity")
-    source = variants[robot.spec_fn]
+    spec_fn = robot.spec_fn if source_spec_factory is None else source_spec_factory
+    if spec_fn not in variants:
+        raise ValueError(f"task {task_id} has no supported official robot entity")
+    source = variants[spec_fn]
     if robot.articulation is None or len(robot.articulation.actuators) != 1:
         raise ValueError(f"task {task_id} does not define one MicroDuck actuator group")
     actuator = robot.articulation.actuators[0]
@@ -129,25 +145,29 @@ def describe_task(task_id, env_cfg, joint_order):
     }
 
 
-def task_config(task_id, trailing, *, num_envs=None, terrain=None, seed=None, iterations=None):
+def task_config(task_id, trailing, *, num_envs=None, terrain=None, seed=None, iterations=None,
+                default_num_envs=DEFAULT_NUM_ENVS):
     import mjlab
-    import mjlab_microduck.tasks  # noqa: F401 - registers the pinned tasks
+    from training.tasks import register_application_tasks
+    from training.parameters import COUNT_MAX, SEED_MAX
     import tyro
     from mjlab.scripts.train import TrainConfig
 
+    register_application_tasks(task_id)
     cfg = TrainConfig.from_task(task_id)
+    cfg.env.scene.num_envs = default_num_envs
     if trailing:
         cfg = tyro.cli(TrainConfig, args=trailing, default=cfg, config=mjlab.TYRO_FLAGS)
     if num_envs is not None:
-        if num_envs < 1:
+        if not 1 <= num_envs <= COUNT_MAX:
             raise ValueError("num-envs must be positive")
         cfg.env.scene.num_envs = num_envs
     if seed is not None:
-        if not 0 <= seed <= 2**31 - 1:
+        if not 0 <= seed <= SEED_MAX:
             raise ValueError("seed must be between 0 and 2147483647")
         cfg.env.seed = cfg.agent.seed = seed
     if iterations is not None:
-        if iterations < 1:
+        if not 1 <= iterations <= COUNT_MAX:
             raise ValueError("iterations must be positive")
         cfg.agent.max_iterations = cfg.agent.save_interval = iterations
     if terrain is not None:
@@ -157,10 +177,11 @@ def task_config(task_id, trailing, *, num_envs=None, terrain=None, seed=None, it
     return cfg
 
 
-def install_profile(task_id, cfg, profile, run_dir, *, domain_randomization):
+def install_profile(task_id, cfg, profile, run_dir, *, domain_randomization, source_spec_factory=None):
     from training.body import configure_robot
 
-    description = describe_task(task_id, cfg.env, profile.execution["joint_order"])
+    description = describe_task(task_id, cfg.env, profile.execution["joint_order"],
+                                source_spec_factory=source_spec_factory)
     if description != profile.task:
         raise ValueError("task description or source changed after resolving its body")
     configure_robot(cfg.env, profile, run_dir, domain_randomization=domain_randomization)

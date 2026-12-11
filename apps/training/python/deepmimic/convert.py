@@ -1,17 +1,17 @@
-"""Convert a strict Rust recording export into a verified DeepMimic motion bundle."""
+"""Adapt a saved recording clip into a verified DeepMimic motion bundle."""
 
-import argparse
 import base64
 import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import mujoco
 import numpy as np
-from .motion import CYCLIC_THRESHOLDS, cyclic_alignment, rotation
 
-from .schema import SCHEMA_VERSION, array_shapes, validate_array_layout, validate_manifest, valid_bundle_path
+from .motion import CYCLIC_THRESHOLDS, cyclic_alignment, rotation
+from .schema import SCHEMA_VERSION, array_shapes, validate_array_layout, validate_manifest, valid_bundle_path, valid_id
 
 
 PROCESSING = {
@@ -23,8 +23,6 @@ PROCESSING = {
     "tolerances": {"root_position_m": 3e-5, "root_quaternion_rad": 3e-4, "foot_position_m": 3e-5},
     "cyclic_thresholds": CYCLIC_THRESHOLDS,
 }
-
-
 
 
 def derivatives(position, time):
@@ -66,13 +64,29 @@ def source_model(context):
 def extract(context, frames):
     profile = context["simulation_export"]["profile"]
     order = profile["joint_order"]
+    if order != context["metadata"]["runtime"]["joint_order"]:
+        raise ValueError("DeepMimic recording joint order differs from its simulation profile")
     slots = [i for i, name in enumerate(order) if name != "mouth"]
     names = [order[i] for i in slots]
-    if len(names) != 14 or len(set(names)) != 14 or len(frames) < 3:
-        raise ValueError("Expected at least three frames and 14 driven joints")
-    snapshots = [frame["status"]["simulation"] for frame in frames]
+    if len(order) != 15 or len(names) != 14 or len(set(names)) != 14 or len(frames) < 3:
+        raise ValueError("DeepMimic requires at least three frames and 14 driven joints")
+    snapshots = []
+    for index, frame in enumerate(frames):
+        status = frame["status"]
+        if status["runtimeState"] != "running" or status["sensorFailures"] != 0 or status["activeBody"] is None:
+            raise ValueError(f"DeepMimic requires a healthy runtime at frame {index}")
+        snapshot = status["simulation"]
+        if (snapshot is None or any(len(snapshot[key]) != len(order)
+                                   for key in ("motorPositions", "passivePositions"))
+                or not np.isfinite(np.asarray(snapshot["baseVelocity"], dtype=np.float64)).all()):
+            raise ValueError(f"DeepMimic requires valid joint state and base velocity at frame {index}")
+        snapshots.append(snapshot)
+        policy = frame["policy"]
+        if (policy is None or len(policy["observation"]) != 61 or len(policy["action"]) != 14
+                or len(policy["valid"]) != len(order) or not all(policy["valid"][i] for i in slots)):
+            raise ValueError(f"DeepMimic requires valid 61D teacher observations and 14D actions at frame {index}")
     time = np.array([snapshot["time"] for snapshot in snapshots], dtype=np.float64)
-    if not np.isfinite(time).all() or not np.allclose(np.diff(time), 0.02, atol=1e-8, rtol=0):
+    if not np.isfinite(time).all() or time[0] < 0 or not np.allclose(np.diff(time), 0.02, atol=1e-8, rtol=0):
         raise ValueError("Discontinuous source simulation time")
     time -= time[0]
     arrays = {"time_s": time}
@@ -144,18 +158,84 @@ def verify_kinematics(context, frames, names, arrays):
     return feet, maximum
 
 
-
-def convert(source, parameters, output):
+def prepare_clip_reference(source, run_dir, playback):
+    run_dir = run_dir.resolve()
+    output = run_dir / "deepmimic-reference"
     progress("reading", 0)
-    context = json.loads((source / "source-context.json").read_bytes())
-    frames = [json.loads(line) for line in (source / "source-frames.jsonl").read_text(encoding="utf-8").splitlines()]
+    context_bytes = (source / "source-context.json").read_bytes()
+    context = json.loads(context_bytes)
+    clip = context["clip"]
+    if (context["format_version"] != 1 or not valid_id(clip["id"])
+            or clip["id"] != source.resolve().name or clip["recording_id"] != context["recording_id"]
+            or clip["frames"] != context["frames"]):
+        raise ValueError("Invalid recording clip identity or format")
+    frame_bytes = (source / "source-frames.jsonl").read_bytes()
+    model_bytes = (source / "simulation-profile.json").read_bytes()
+    for content, field in ((frame_bytes, "frames"), (model_bytes, "simulation")):
+        if hashlib.sha256(content).hexdigest() != context[f"{field}_sha256"]:
+            raise ValueError(f"Recording clip {field} digest does not match its archive")
+    inputs = {"context_sha256": hashlib.sha256(context_bytes).hexdigest(), "playback": playback}
+    if output.is_dir():
+        if json.loads((output / "source.json").read_bytes()) != inputs:
+            raise ValueError("Recording clip or playback changed after DeepMimic reference preparation")
+        return output
+    context["simulation_export"] = json.loads(model_bytes)
+    profile = context["simulation_export"]["profile"]
+    periods = profile["periods"]
+    if (profile["body"]["id"] != "official" or profile["model_kind"] != "xl330"
+            or profile["simulation"]["scenario"]["robot_xml"] != "robot_groundcontact_backlash.xml"
+            or (periods["control_s"], periods["physics_s"], periods["physics_substeps"]) != (0.02, 0.005, 4)):
+        raise ValueError("DeepMimic requires the official XL330 backlash model at 20 ms control and 5 ms physics")
+    frames = [json.loads(line) for line in frame_bytes.splitlines()]
+    run_dir.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=run_dir) as pending:
+        prepared = Path(pending) / output.name
+        convert(context, frames, playback, prepared)
+        (prepared / "source.json").write_text(json.dumps(inputs), encoding="utf-8")
+        prepared.rename(output)
+    return output
+
+
+def prepare_recording_reference(context, recording_id, playback):
+    root = context.run_dir / "recording-input"
+    if root.is_dir():
+        source = next(root.iterdir())
+        metadata = json.loads((source / "source-context.json").read_bytes())
+        if metadata["recording_id"] != recording_id:
+            raise ValueError("DeepMimic recording changed after the round was described")
+        return prepare_clip_reference(source, context.run_dir, playback)
+    report = context.recording_intervals(recording_id)
+    if report["read_failure"]:
+        raise ValueError(report["read_failure"]["reason"])
+    intervals = [item for item in report["intervals"] if item["frames"] >= 3
+                 and item["model_kind"] == "xl330" and item["body_id"] == "official"]
+    if not intervals:
+        raise ValueError("No continuous XL330 recording interval with at least three frames")
+    context.run_dir.mkdir(parents=True, exist_ok=True)
+    errors = []
+    for interval in sorted(intervals, key=lambda item: item["frames"], reverse=True):
+        with TemporaryDirectory(dir=context.run_dir) as temporary:
+            pending = Path(temporary) / root.name
+            pending.mkdir()
+            source = pending / f'clip-{interval["id"]}'
+            try:
+                context.export_interval(recording_id, interval["id"], source)
+                reference = prepare_clip_reference(source, context.run_dir, playback)
+            except (ValueError, KeyError, TypeError, OSError) as error:
+                errors.append(f'{interval["id"]}: {error}')
+                continue
+            pending.rename(root)
+            return reference
+    raise ValueError("No usable DeepMimic reference interval: " + "; ".join(errors))
+
+
+def convert(context, frames, playback, output):
     if len(frames) != context["frames"]:
         raise ValueError("Source frame count differs from context")
     progress("validating", len(frames))
     names, arrays, targets_available = extract(context, frames)
     feet, fk_errors = verify_kinematics(context, frames, names, arrays)
     progress("converting", len(frames))
-    playback = parameters.get("playback", "finite")
     if playback not in ("finite", "cyclic"):
         raise ValueError("Unsupported playback mode")
     seam = cyclic_alignment(arrays) if playback == "cyclic" else {}
@@ -176,8 +256,9 @@ def convert(source, parameters, output):
     clip = output / "clips/clip-000.npz"
     np.savez_compressed(clip, **arrays)
     manifest = {"training_method": "deepmimic", "schema_version": SCHEMA_VERSION,
-                "bundle_id": parameters["bundle_id"], "name": parameters["name"],
-                "created_at": datetime.now(timezone.utc).isoformat(), "converter_version": "1",
+                "bundle_id": context["clip"]["id"], "name": context["clip"]["name"],
+                "created_at": datetime.fromtimestamp(context["created_at_ms"] / 1000, timezone.utc).isoformat(),
+                "converter_version": "1",
                 "source": {key: context[key] for key in ("recording_id", "first_frame", "last_frame", "first_simulation_s", "last_simulation_s", "mcap_sha256")},
                 "body": {**profile["body"], "model_kind": profile["model_kind"], "robot_xml": robot_xml, "robot_sha256": robot_hash},
                 "timing": {"control_s": 0.02, "physics_s": 0.005, "units": {"angle": "rad", "length": "m", "time": "s"},
@@ -194,22 +275,3 @@ def convert(source, parameters, output):
     progress("saving", len(frames))
     for name, value in (("manifest.json", manifest), ("quality-report.json", {**quality, "raw_contacts": [f["status"]["simulation"]["contacts"] for f in frames]})):
         (output / name).write_text(json.dumps(value, allow_nan=False, indent=2) + "\n", encoding="utf-8")
-    return manifest
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, required=True)
-    parser.add_argument("--parameters", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
-    try:
-        result = convert(args.source, json.loads(args.parameters.read_bytes()), args.output)
-    except (ValueError, KeyError, OSError, TypeError) as error:
-        print(json.dumps({"error": str(error)}), flush=True)
-        raise SystemExit(1) from error
-    print(json.dumps({"bundle_id": result["bundle_id"], "frames": result["clip"]["frames"]}), flush=True)
-
-
-if __name__ == "__main__":
-    main()

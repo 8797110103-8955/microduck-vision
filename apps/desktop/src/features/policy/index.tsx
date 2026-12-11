@@ -5,7 +5,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { useDesktopStore } from "../../store";
 import style from "./style.module.scss";
 
-const isLocal = (id: string) => id.startsWith("training:");
+const isLocal = (id: string) => id.startsWith("training:") || id.startsWith("temporary:");
 
 export const PolicyPage = defineComponent(() => {
   const store = useDesktopStore();
@@ -104,37 +104,39 @@ export const PolicyPage = defineComponent(() => {
         </div>
         {error.value && <p class={style.error}>{error.value}</p>}
         <div class={style.policyList}>
-          {store.state.policies.map((policy) => (
-            <article class={style.policyRow}>
-              <div class={style.policyMain}>
-                {isLocal(policy.id) ? (
-                  <span>
-                    {policy.name} · <code>{policy.file}</code>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    class={style.external}
-                    onClick={() =>
-                      void openSource(policy.sourceUrl.replace("/resolve/main/", "/blob/main/"))
-                    }
-                    title="打开模型页面"
-                  >
-                    <code>{policy.file}</code>
-                  </button>
-                )}
-              </div>
-              <div class={style.policyActions}>
-                {isLocal(policy.id) ? (
-                  <span class={style.cachedLabel}>本地训练</span>
-                ) : policy.cached ? (
-                  <span class={style.cachedLabel}>已缓存</span>
-                ) : (
-                  <PolicyDownloadButton policyId={policy.id} />
-                )}
-              </div>
-            </article>
-          ))}
+          {store.state.policies
+            .filter((policy) => policy.kind !== "temporary")
+            .map((policy) => (
+              <article class={style.policyRow}>
+                <div class={style.policyMain}>
+                  {isLocal(policy.id) ? (
+                    <span>
+                      {policy.name} · <code>{policy.file}</code>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      class={style.external}
+                      onClick={() =>
+                        void openSource(policy.sourceUrl.replace("/resolve/main/", "/blob/main/"))
+                      }
+                      title="打开模型页面"
+                    >
+                      <code>{policy.file}</code>
+                    </button>
+                  )}
+                </div>
+                <div class={style.policyActions}>
+                  {isLocal(policy.id) ? (
+                    <span class={style.cachedLabel}>本地训练</span>
+                  ) : policy.cached ? (
+                    <span class={style.cachedLabel}>已缓存</span>
+                  ) : (
+                    <PolicyDownloadButton policyId={policy.id} />
+                  )}
+                </div>
+              </article>
+            ))}
         </div>
       </section>
     </div>

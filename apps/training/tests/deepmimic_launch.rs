@@ -1,86 +1,65 @@
 #[path = "../../../.cargo/test_directory.rs"]
 mod test_paths;
 
+use microduck_training::deepmimic::{TASK_ID, TrainingOptions};
+use microduck_training::launch::{MjlabRun, task_arguments};
 use test_paths::test_directory;
 
-use std::path::PathBuf;
-
-use microduck_training::launch::deepmimic_conversion_command;
-use serde_json::json;
-
-fn job_directory() -> PathBuf {
-    let directory = test_directory()
-        .join("deepmimic-jobs")
-        .join(microduck_training::progress::new_training_run_id());
-    std::fs::create_dir_all(&directory).unwrap();
-    directory
-}
-
 #[test]
-fn converter_is_installed_and_uses_the_verified_project_lock() {
-    let job = job_directory();
+fn python_training_receives_the_clip_directory() {
+    let directory = test_directory();
     let project = microduck_training::bundle::project().unwrap();
-    let command = deepmimic_conversion_command(
-        "uv",
-        &project,
-        &job,
-        None,
-        &json!({
-            "bundle_id":"fixture-bundle", "name":"Fixture", "playback":"finite",
-        }),
-    )
-    .unwrap();
+    let clip = directory.join("fixture clip");
+    let result = directory.join("result");
+    let options = TrainingOptions {
+        clip_id: Some("clip-fixture".into()),
+        recording_id: None,
+        seed: Some(7),
+        num_envs: None,
+        iterations: None,
+        baseline: false,
+    };
+    let args = options.arguments(Some(&clip)).unwrap();
+    let run = MjlabRun::new("uv", &args, &project, &result).unwrap();
+    let command = run.command("run", &directory.join("venv"), None).unwrap();
     let arguments: Vec<_> = command
         .get_args()
-        .map(|value| value.to_string_lossy().into_owned())
+        .map(|value| value.to_string_lossy())
         .collect();
     assert_eq!(&arguments[..3], &["run", "--frozen", "--project"]);
+    assert!(arguments.windows(2).any(|pair| pair == ["run", TASK_ID]));
     assert!(
         arguments
             .windows(2)
-            .any(|pair| pair == ["-m", "deepmimic.convert"])
+            .any(|pair| pair == ["--deepmimic-clip", &clip.to_string_lossy()])
     );
-    for module in [
-        "__init__.py",
-        "schema.py",
-        "convert.py",
-        "motion.py",
-        "recipe.py",
-        "task.py",
-        "rewards.py",
-        "state.py",
-        "reset.py",
-    ] {
-        assert!(
-            microduck_training::bundle::modules(&project)
-                .join("deepmimic")
-                .join(module)
-                .is_file()
-        );
-    }
-    let parameters: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(job.join("conversion-parameters.json")).unwrap())
-            .unwrap();
-    assert_eq!(parameters["bundle_id"], "fixture-bundle");
     assert!(
-        command
-            .get_envs()
-            .any(|(key, value)| key == "PYTHONPATH" && value.is_some())
+        arguments
+            .windows(2)
+            .any(|pair| pair == ["--run-dir", &result.to_string_lossy()])
     );
+    assert!(arguments.windows(2).any(|pair| pair == ["--seed", "7"]));
+    assert!(
+        microduck_training::bundle::modules(&project)
+            .join("deepmimic/convert.py")
+            .is_file()
+    );
+    assert_eq!(command.get_current_dir(), Some(result.as_path()));
 }
 
 #[test]
-fn changed_project_lock_fails_before_installing_python() {
-    let job = job_directory();
-    let project = job.join("project");
-    std::fs::create_dir(&project).unwrap();
+fn changed_project_lock_fails_before_launching_python() {
+    let directory = test_directory().join(microduck_training::progress::new_training_run_id());
+    std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(
-        project.join("pyproject.toml"),
+        directory.join("pyproject.toml"),
         "[project]\nname='changed'\n",
     )
     .unwrap();
-    std::fs::write(project.join("uv.lock"), "version = 1\n").unwrap();
-    let error = deepmimic_conversion_command("uv", &project, &job, None, &json!({})).unwrap_err();
+    std::fs::write(directory.join("uv.lock"), "version = 1\n").unwrap();
+    let args = task_arguments(TASK_ID, []);
+    let error = MjlabRun::new("uv", &args, &directory, &directory)
+        .err()
+        .unwrap();
     assert!(error.contains("锁定环境"));
-    assert!(!job.join("python").exists());
 }

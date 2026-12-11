@@ -8,6 +8,8 @@ import numpy as np
 from scipy.ndimage import gaussian_filter1d
 from scipy.spatial.transform import Rotation
 
+from training.preview_log import read_preview_log
+
 from .motion import ReferenceMotion, rotation
 
 
@@ -96,14 +98,14 @@ def score(teacher, student, step_s, leg_slots, standard=STANDARD):
     }
 
 
-def compare(bundle, preview):
+def compare(bundle, preview, *, max_frames=None):
     motion = ReferenceMotion(bundle)
-    count = len(motion.time)
+    count = min(len(motion.time), max_frames) if max_frames is not None else len(motion.time)
     step_s = motion.manifest["timing"]["control_s"]
-    preview_report = json.loads((preview / "report.json").read_bytes())
-    layout = json.loads((preview / "layout.json").read_bytes())
-    with (preview / "samples.jsonl").open(encoding="utf-8") as stream:
-        rows = [json.loads(line) for line in stream]
+    replay = read_preview_log(preview)
+    preview_report = replay.records["report"]
+    layout = replay.records["layout"]
+    rows = replay.samples
     if len(rows) < count or preview_report["policySteps"] != len(rows):
         raise ValueError(f"comparison needs {count} consecutive policy steps")
     rows = rows[:count]
@@ -122,10 +124,10 @@ def compare(bundle, preview):
         "root_quat_wxyz": np.asarray([row["trunkQuaternion"] for row in rows]),
         "foot_pos_world": np.stack(feet, axis=1),
     }
-    teacher = {key: motion.arrays[key].numpy() for key in student}
+    teacher = {key: motion.arrays[key][:count].numpy() for key in student}
     preview_command = preview_report["command"]
     command = np.r_[preview_command["twist"], preview_command["head"], 0, 0, preview_command["body"], 0]
-    if not np.allclose(motion.arrays["teacher_command"].numpy(), command, atol=1e-6, rtol=0):
+    if not np.allclose(motion.arrays["teacher_command"][:count].numpy(), command, atol=1e-6, rtol=0):
         raise ValueError("recorded command differs from preview command")
     if not all(np.isfinite(values).all() for values in student.values()):
         raise ValueError("preview contains non-finite pose data")
@@ -139,7 +141,7 @@ def compare(bundle, preview):
         "run_id": preview_report["runId"],
         "checkpoint_id": preview_report["checkpointId"],
         "policy_sha256": preview_report["policySha256"],
-        "duration_s": motion.duration_s,
+        "duration_s": float(motion.time[count - 1]),
         "compared_frames": count,
         "standard": STANDARD,
     })

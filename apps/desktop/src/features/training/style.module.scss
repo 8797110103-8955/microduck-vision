@@ -95,6 +95,32 @@
   --checkbox-align: center;
 }
 
+.rewardSource {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  gap: 5px 8px;
+
+  > label {
+    grid-row: span 2;
+    grid-template-rows: subgrid;
+    min-width: 0;
+  }
+}
+
+.refreshSource {
+  grid-row: 2;
+  padding: 0 10px;
+  border: 1px solid $border;
+  border-radius: 7px;
+  color: $muted;
+  background: transparent;
+
+  &:disabled {
+    opacity: 0.5;
+  }
+}
+
 .actions {
   display: flex;
   gap: 8px;
@@ -134,49 +160,6 @@
 .error {
   color: $muted;
   font-size: 11px;
-}
-
-.taskConfiguration {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-  padding: 12px;
-  border: 1px solid $border;
-  border-radius: 7px;
-  font-size: 11px;
-
-  p {
-    margin: 0;
-    color: $muted;
-    overflow-wrap: anywhere;
-  }
-
-  dl {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
-    gap: 6px 12px;
-    margin: 0;
-  }
-
-  dt {
-    color: $muted;
-  }
-  dd {
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
-  summary {
-    cursor: pointer;
-  }
-  pre {
-    margin: 8px 0 0;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-
-  .error {
-    color: $red;
-  }
 }
 
 .metrics {

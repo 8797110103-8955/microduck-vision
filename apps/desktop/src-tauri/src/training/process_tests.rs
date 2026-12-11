@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+#[ignore = "requires a registered local training source and an intercepting Python launcher"]
+fn desktop_preparation_uses_the_same_python_contract_as_the_cli() {
+    let fixture = |name| PathBuf::from(std::env::var_os(name).unwrap());
+    let config = fixture("MICRODUCK_INTERFACE_CONFIG");
+    let request = fixture("MICRODUCK_INTERFACE_REQUEST");
+    let mut input: TrainingStartInput =
+        serde_json::from_slice(&std::fs::read(request).unwrap()).unwrap();
+    let state = DesktopState::try_new(Some(config.clone())).unwrap();
+    let project = microduck_training::bundle::project().unwrap();
+    let task = input.args[2].clone();
+    let cli_list: Vec<String> = serde_json::from_slice(
+        &std::fs::read(fixture("MICRODUCK_INTERFACE_CLI_LIST")).unwrap(),
+    ).unwrap();
+    assert_eq!(
+        microduck_training::launch::registered_tasks(&project, Some(&config)).unwrap(),
+        cli_list,
+    );
+    let listed = microduck_training::launch::task_configuration(&project, Some(&config), &task).unwrap();
+    let cli_defaults = serde_json::from_slice::<serde_json::Value>(
+        &std::fs::read(fixture("MICRODUCK_INTERFACE_CLI_DEFAULTS")).unwrap(),
+    ).unwrap();
+    assert_eq!(serde_json::to_value(listed).unwrap(), cli_defaults);
+
+    let run_id = new_training_run_id();
+    let directory = super::super::rounds::allocate(Some(&config), &mut input, &run_id).unwrap();
+    let (mut command, _) = prepare_rl_command(&state, &input, &project, &directory, None).unwrap();
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let signature = |directory: &Path| serde_json::from_slice::<serde_json::Value>(
+        &std::fs::read(directory.join("round-input.json")).unwrap(),
+    ).unwrap();
+    assert_eq!(signature(&directory), signature(&fixture("MICRODUCK_INTERFACE_CLI_ROUND")));
+    let (_, checkpoint, snapshot) = super::super::rounds::checkpoint(&directory, "update-000").unwrap();
+    assert_eq!(checkpoint.iteration, 0);
+    assert!(snapshot.join("artifact.json").is_file());
+}
+
+#[test]
 fn persisted_training_progress_restores_results_without_claiming_an_orphan_is_running() {
     let root = crate::platform::helpers::test_directory().join(new_training_run_id());
     let config = root.join("config");

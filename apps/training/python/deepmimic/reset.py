@@ -12,6 +12,7 @@ from mjlab.managers.recorder_manager import RecorderTerm, RecorderTermCfg
 
 from .motion import rotate_heading, yaw
 from .rewards import align_world, squared_errors
+from training.runtime import observation_slice
 
 
 def history_indices(frames, max_lag, decimation):
@@ -35,16 +36,6 @@ def validate_history(motion, max_lag, decimation, recipe):
         raise ValueError(f"DeepMimic bundle {motion.manifest['bundle_id']} is too short for {history_frames} history frames and {warmup} warmup steps")
     return history_frames
 
-
-def observation_slice(manager, group, term):
-    names = manager.active_terms[group]
-    offset = 0
-    for name, shape in zip(names, manager.group_obs_term_dim[group], strict=True):
-        width = math.prod(shape)
-        if name == term:
-            return slice(offset, offset + width)
-        offset += width
-    raise ValueError(f"Missing {group}/{term} observation")
 
 
 def sample_reset_frames(count, total_frames, history_frames, settings, generator, device):

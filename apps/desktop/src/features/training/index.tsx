@@ -9,19 +9,26 @@ import {
   reactive,
   ref,
   shallowRef,
+  toRaw,
   watch,
 } from "vue";
 import { useDesktopStore } from "../../store";
+import { inputForPolicy } from "../../policy-input";
 import { Checkbox } from "../../components/checkbox";
 import { Select } from "../../components/select";
 import { ScrollArea } from "../../components/scroll-area";
 import { showMessage } from "../../components/message";
 import { SceneStage } from "../scene-stage";
-import { TaskConfiguration } from "./task-configuration";
+import { useTaskConfiguration } from "./task-configuration";
 import style from "./style.module.scss";
 
 const deepmimicTask = "Microduck-DeepMimic-Velstand-Flat-v1";
 const baselineMethod = "ppo-baseline";
+const numericFields = [
+  ["numEnvs", "num_envs", "并行环境数"],
+  ["iterations", "iterations", "迭代数"],
+  ["seed", "seed", "随机种子"],
+] as const;
 
 function isBaseline(experimentId: string, method?: string) {
   return method === baselineMethod || experimentId.toLowerCase().startsWith(`${baselineMethod}-`);
@@ -39,9 +46,9 @@ function selectValue(select: HTMLSelectElement, previous: string) {
   return select.value;
 }
 
-function teacherSlug(recordingId: string, bundleName?: string) {
+function teacherSlug(recordingId: string, clipName?: string) {
   const prefix = recordingId.replace(/(?:-\d+){4}$/, "");
-  const name = prefix === recordingId ? (bundleName?.split(" · ")[0] ?? prefix) : prefix;
+  const name = prefix === recordingId ? (clipName?.split(" · ")[0] ?? prefix) : prefix;
   return (
     name
       .toLowerCase()
@@ -65,6 +72,9 @@ export const TrainingPage = defineComponent(() => {
   const store = useDesktopStore();
   const progress = computed(() => store.state.training);
   const task = ref("");
+  const configurationState = useTaskConfiguration(() => task.value);
+  const parameter = (key: string) =>
+    configurationState.configuration.value?.parameters.find((item) => item.key === key);
   const selectedMachine = computed(() =>
     store.state.virtualMachines.find(
       (machine) => machine.id === store.state.selectedVirtualMachine,
@@ -77,6 +87,8 @@ export const TrainingPage = defineComponent(() => {
   const replaceExperiment = ref(true);
   const baselineOpen = ref(false);
   const publicationOpen = ref(false);
+  const publicationTaskId = ref("");
+  const previewMachineId = ref("");
   const baselineHistory = computed(() => baselineOpen.value && !publicationOpen.value);
   const histories = reactive({
     training: { experimentId: "", runId: "" },
@@ -104,15 +116,18 @@ export const TrainingPage = defineComponent(() => {
   let publicationTargetsEpoch = 0;
   const resetNormalization = ref(false);
   const publishing = ref(false);
+  const addingTemporary = ref(false);
   const previewing = ref(false);
   const candidatePreview = shallowRef<Awaited<ReturnType<typeof commands.trainingPreview>>>();
   const candidateIndex = ref(0);
+  const checkpointChoice = ref("");
   let previewEpoch = 0;
   let playbackStarted: number | undefined;
   const playback = useRafFn(
-    ({ timestamp }) => {
+    () => {
       const preview = candidatePreview.value;
       if (!preview) return;
+      const timestamp = performance.now();
       playbackStarted ??= timestamp;
       candidateIndex.value = Math.min(
         Math.floor((timestamp - playbackStarted) / preview.sampleIntervalMs),
@@ -123,7 +138,7 @@ export const TrainingPage = defineComponent(() => {
     { immediate: false },
   );
   const candidateFrame = computed(() => {
-    const preview = publicationOpen.value ? candidatePreview.value : undefined;
+    const preview = candidatePreview.value;
     const frame = preview?.frames[candidateIndex.value];
     return frame && preview ? { ...frame, previewScene: preview.scene } : undefined;
   });
@@ -145,16 +160,25 @@ export const TrainingPage = defineComponent(() => {
         round.progress?.metadata.servoProfile === selectedMachine.value.servoModel,
     ),
   );
+  const publicationTasks = computed(() => [
+    ...new Set(
+      rounds.value.filter((round) => round.checkpoints.length).map(({ record }) => record.taskId),
+    ),
+  ]);
   const visibleRounds = computed(() =>
-    publicationOpen.value || baselineOpen.value
-      ? matchingRounds.value
-      : matchingRounds.value.filter(
-          (round) =>
-            !isBaseline(
-              round.record.experimentId,
-              round.progress?.metadata.deepmimic?.trainingMethod,
-            ),
-        ),
+    publicationOpen.value
+      ? rounds.value.filter(
+          (round) => round.record.taskId === publicationTaskId.value && round.checkpoints.length,
+        )
+      : baselineOpen.value
+        ? matchingRounds.value
+        : matchingRounds.value.filter(
+            (round) =>
+              !isBaseline(
+                round.record.experimentId,
+                round.progress?.metadata.deepmimic?.trainingMethod,
+              ),
+          ),
   );
   const experimentIds = computed(() => [
     ...new Set(visibleRounds.value.map((round) => round.record.experimentId)),
@@ -177,9 +201,26 @@ export const TrainingPage = defineComponent(() => {
       historyRounds.value[0],
   );
   const selectedCheckpoint = computed(() => selectedRound.value?.checkpoints.at(-1));
-  const canOpenPublication = computed(
-    () => selectedRound.value?.progress?.phase === "finished" && !!selectedCheckpoint.value,
+  const previewCheckpoint = computed(
+    () =>
+      selectedRound.value?.checkpoints.find(
+        (checkpoint) => checkpoint.id === checkpointChoice.value,
+      ) ?? selectedCheckpoint.value,
   );
+  const previewMachines = computed(() => {
+    const motor = selectedRound.value?.progress?.metadata.servoProfile;
+    return store.state.virtualMachines.filter((machine) =>
+      !motor || machine.servoModel === motor,
+    );
+  });
+  const previewMachine = computed(
+    () =>
+      previewMachines.value.find(({ id }) => id === previewMachineId.value) ??
+      previewMachines.value.find(({ id }) => id === selectedMachine.value?.id) ??
+      previewMachines.value[0],
+  );
+  const canPreview = computed(() => !!previewCheckpoint.value && !!previewMachine.value);
+  const canPublish = computed(() => !!previewCheckpoint.value);
   const compatiblePublicationTargets = computed(() =>
     publicationTargets.value.filter(
       (target) => target.servoModel === selectedRound.value?.progress?.metadata.servoProfile,
@@ -232,17 +273,25 @@ export const TrainingPage = defineComponent(() => {
     initializationChoice.value = null;
   });
   const tasks = computed(() => store.state.trainingTasks ?? []);
+  const taskSelectable = (id: string) =>
+    id === deepmimicTask && tasks.value.includes(id);
   const taskHint = computed(() =>
-    store.state.trainingTasksError
-      ? `无法读取训练任务，请排查 Python 环境（uv、依赖和训练项目）。\n${store.state.trainingTasksError}`
-      : store.state.trainingTasks === null
-        ? "正在读取 Python 注册的任务…"
-        : undefined,
+    tasks.value.some(taskSelectable)
+      ? undefined
+      : store.state.trainingTasksError
+        ? `无法读取训练任务，请排查 Python 环境（uv、依赖和训练项目）。\n${store.state.trainingTasksError}`
+        : store.state.trainingTasks === null
+          ? "正在读取 Python 注册的任务…"
+          : undefined,
   );
   watch(
     tasks,
     (values) => {
-      task.value = values.includes(deepmimicTask) ? deepmimicTask : "";
+      if (!taskSelectable(task.value)) {
+        task.value = values.includes(deepmimicTask)
+          ? deepmimicTask
+          : (values.find(taskSelectable) ?? "");
+      }
     },
     { immediate: true },
   );
@@ -250,7 +299,8 @@ export const TrainingPage = defineComponent(() => {
   const recipe = ref("student-distillation");
   const teacherMotionProvenance = ref("teacher:official-motion");
   const terrain = ref("");
-  const parameters = reactive({ numEnvs: "64", iterations: "50", seed: "0" });
+  const parameters = reactive({ numEnvs: "", iterations: "", seed: "" });
+  watch(task, () => Object.assign(parameters, { numEnvs: "", iterations: "", seed: "" }));
   const domainRandomization = ref(false);
   const teacherPolicyId = ref("");
   const evaluationSteps = ref("100");
@@ -263,19 +313,25 @@ export const TrainingPage = defineComponent(() => {
     () =>
       selectedMachine.value?.bodyId === "official" && selectedMachine.value.modelKind === "xl330",
   );
-  const baselineDefaults = reactive({ bundleId: "", numEnvs: "64", iterations: "50", seed: "0" });
+  const baselineDefaults = reactive({
+    clipId: "",
+    numEnvs: "",
+    iterations: "",
+    seed: "",
+  });
   const baselineSettings = reactive({ ...baselineDefaults });
-  const bundles = ref<Awaited<ReturnType<typeof commands.deepmimicBundles>>>([]);
-  const bundleId = ref("");
-  const bundleError = ref<string | null>(null);
-  const loadingBundles = ref(false);
+  const clips = ref<Awaited<ReturnType<typeof commands.recordingClips>>>([]);
+  const recordings = ref<Awaited<ReturnType<typeof commands.recordingList>>>([]);
+  const clipId = ref("");
+  const clipError = ref<string | null>(null);
+  const loadingClips = ref(false);
   let alive = true;
-  let bundleEpoch = 0;
+  let clipEpoch = 0;
   let roundsEpoch = 0;
   let formEpoch = 0;
   onScopeDispose(() => {
     alive = false;
-    bundleEpoch++;
+    clipEpoch++;
   });
   const policies = computed(() => store.state.policies);
   const teacherPolicies = computed(() =>
@@ -285,32 +341,45 @@ export const TrainingPage = defineComponent(() => {
     () => progress.value?.phase === "starting" || progress.value?.phase === "running",
   );
   const busy = computed(() => preparing.value || running.value);
-  const compatibleBundles = computed(() =>
-    bundles.value.filter(
-      (bundle) => bundle.body_id === selectedMachine.value?.bodyId && bundle.control_s === 0.02,
-    ),
+  const availableReferences = computed(() => [
+    ...clips.value.map((clip) => ({
+      ...clip,
+      kind: "clip" as const,
+      label: `${clip.name} · 片段 · ${clip.frames} 帧`,
+    })),
+    ...recordings.value.map((recording) => ({
+      id: `recording:${recording.id}`,
+      name: recording.name,
+      kind: "recording" as const,
+      recording_id: recording.id,
+      label: `${recording.name} · 完整录制`,
+    })),
+  ]);
+  const selectedClip = computed(() =>
+    availableReferences.value.find((item) => item.id === clipId.value),
   );
-  const selectedBundle = computed(() =>
-    compatibleBundles.value.find((bundle) => bundle.id === bundleId.value),
+  const selectedBaselineClip = computed(() =>
+    availableReferences.value.find((item) => item.id === baselineSettings.clipId),
   );
-  const selectedBaselineBundle = computed(() =>
-    compatibleBundles.value.find((bundle) => bundle.id === baselineSettings.bundleId),
-  );
+  const savedReferenceId = (
+    source: NonNullable<NonNullable<typeof progress.value>["metadata"]["deepmimic"]>,
+  ) =>
+    source.bundleId === source.sourceRecordingId
+      ? `recording:${source.sourceRecordingId}`
+      : source.bundleId;
   const defaultExperimentId = computed(() => {
     const existing = usedExperimentIds.value;
     if (deepmimic.value) {
-      const bundle = selectedBundle.value;
-      const prefix = `deepmimic-${teacherSlug(bundle?.recording_id ?? "", bundle?.name)}`;
+      const clip = selectedClip.value;
+      const prefix = `deepmimic-${teacherSlug(clip?.recording_id ?? "", clip?.name)}`;
       return uniqueExperimentId(prefix, existing);
     }
-    let next = 1;
-    while (existing.has(`experiment-${next}`)) next++;
-    return `experiment-${next}`;
+    return uniqueExperimentId("experiment", existing);
   });
-  const rewardSourceName = (id: string) =>
-    bundles.value.find((bundle) => bundle.id === id)?.name ?? id;
+  const referenceName = (id: string) =>
+    availableReferences.value.find((item) => item.id === id)?.name ?? id;
   const defaultPublicationName = computed(() => {
-    const checkpoint = selectedCheckpoint.value;
+    const checkpoint = previewCheckpoint.value;
     if (!checkpoint) return "";
     const hash = checkpoint.sha256.slice(0, 7);
     const round = selectedRound.value;
@@ -318,9 +387,11 @@ export const TrainingPage = defineComponent(() => {
     if (!source) return `policy-${hash}`;
     const experiment = round.record.experimentId;
     if (/^(deepmimic|ppo-baseline)-[a-z0-9-]+-[a-f0-9]{7}$/i.test(experiment)) return experiment;
-    const bundle = bundles.value.find((candidate) => candidate.id === source.bundleId);
+    const clip = availableReferences.value.find(
+      (candidate) => candidate.id === savedReferenceId(source),
+    );
     const prefix = source.trainingMethod === baselineMethod ? baselineMethod : "deepmimic";
-    return `${prefix}-${teacherSlug(source.sourceRecordingId, bundle?.name)}-${hash}`;
+    return `${prefix}-${teacherSlug(source.sourceRecordingId, clip?.name)}-${hash}`;
   });
   const chosenPublicationName = computed(
     () => publicationName.value?.trim() || defaultPublicationName.value,
@@ -332,17 +403,10 @@ export const TrainingPage = defineComponent(() => {
     );
   };
   const publicationNameExists = computed(() => hasPublishedPolicy(chosenPublicationName.value));
-  const previousRewardSource = computed(() => {
-    const source = selectedRound.value?.progress?.metadata.deepmimic;
-    if (!source) return "";
-    if (source.trainingMethod === baselineMethod) return "PPO 基线";
-    return rewardSourceName(source.bundleId);
-  });
-  const rewardSourceLocked = computed(() => initializationMode.value === "resume");
   const restoreDeepmimicSettings = (value: Awaited<ReturnType<typeof commands.trainingStatus>>) => {
     const source = value?.metadata.deepmimic;
     if (!source || source.trainingMethod === baselineMethod) return;
-    bundleId.value = source.bundleId;
+    clipId.value = savedReferenceId(source);
     parameters.numEnvs = String(source.numEnvs);
     parameters.iterations = String(source.iterations);
     parameters.seed = String(source.seed);
@@ -364,7 +428,7 @@ export const TrainingPage = defineComponent(() => {
     error.value = null;
     const sourceRound = selectedRound.value;
     Object.assign(baselineDefaults, {
-      bundleId: bundleId.value,
+      clipId: clipId.value,
       numEnvs: parameters.numEnvs,
       iterations: parameters.iterations,
       seed: parameters.seed,
@@ -382,7 +446,7 @@ export const TrainingPage = defineComponent(() => {
         baselineSettings,
         source
           ? {
-              bundleId: source.bundleId,
+              clipId: savedReferenceId(source),
               numEnvs: String(source.numEnvs),
               iterations: String(source.iterations),
               seed: String(source.seed),
@@ -391,30 +455,39 @@ export const TrainingPage = defineComponent(() => {
       );
     },
   );
-  const refreshBundles = async () => {
-    const epoch = ++bundleEpoch;
-    loadingBundles.value = true;
-    bundleError.value = null;
+  const refreshClips = async () => {
+    const epoch = ++clipEpoch;
+    loadingClips.value = true;
+    clipError.value = null;
     try {
-      const result = await commands.deepmimicBundles(null);
-      if (alive && epoch === bundleEpoch) {
-        bundles.value = result;
-        if (!bundleId.value && !rewardSourceLocked.value)
-          bundleId.value = compatibleBundles.value[0]?.id ?? "";
+      const [saved, raw] = await Promise.allSettled([
+        commands.recordingClips(null),
+        commands.recordingList(),
+      ]);
+      if (alive && epoch === clipEpoch) {
+        if (saved.status === "fulfilled") clips.value = saved.value;
+        if (raw.status === "fulfilled") recordings.value = raw.value;
+        if (!clipId.value) clipId.value = availableReferences.value[0]?.id ?? "";
+        clipError.value =
+          [saved, raw]
+            .filter((result) => result.status === "rejected")
+            .map((result) => String(result.reason))
+            .join("；") || null;
       }
     } catch (reason) {
-      if (alive && epoch === bundleEpoch)
-        bundleError.value = reason instanceof Error ? reason.message : String(reason);
+      if (alive && epoch === clipEpoch)
+        clipError.value = reason instanceof Error ? reason.message : String(reason);
     } finally {
-      if (alive && epoch === bundleEpoch) loadingBundles.value = false;
+      if (alive && epoch === clipEpoch) loadingClips.value = false;
     }
   };
   const changeTask = (select: HTMLSelectElement) => {
     const next = selectValue(select, task.value);
-    if (next !== deepmimicTask) {
+    if (!taskSelectable(next)) {
       select.value = task.value;
     } else if (next !== task.value) {
       task.value = next;
+      error.value = null;
       formEpoch++;
     }
   };
@@ -442,40 +515,37 @@ export const TrainingPage = defineComponent(() => {
       if (mode !== "fresh" && (!parent || !checkpoint))
         throw new Error("所选任务没有可用的历史保存点");
       const args = ["run", "train", task.value.trim()];
+      const fields = asBaseline ? baselineSettings : parameters;
+      const overrides = { numEnvs: null, iterations: null, seed: null } as {
+        [Key in keyof typeof parameters]: number | null;
+      };
+      for (const [key, name, label] of numericFields) {
+        if (!fields[key]) continue;
+        const value = Number(fields[key]);
+        const rule = parameter(name);
+        if (
+          !Number.isSafeInteger(value) ||
+          (rule?.minimum != null && value < rule.minimum) ||
+          (rule?.maximum != null && value > rule.maximum)
+        )
+          throw new Error(`${label}超出任务允许的整数范围`);
+        overrides[key] = value;
+        if (!deepmimic.value)
+          args.push(rule?.flag ?? `--${name.replaceAll("_", "-")}`, String(value));
+      }
       if (!deepmimic.value) {
         if (terrain.value) args.push("--terrain", terrain.value);
-        if (parameters.numEnvs) {
-          const count = Number(parameters.numEnvs);
-          if (!Number.isSafeInteger(count) || count < 1) throw new Error("并行环境数须为正整数");
-          args.push("--num-envs", String(count));
-        }
         if (!domainRandomization.value) args.push("--domain-randomization", "off");
       }
       let reference: Parameters<typeof commands.trainingStart>[0]["deepmimic"] = null;
-      const bundle = asBaseline ? selectedBaselineBundle.value : selectedBundle.value;
+      const clip = asBaseline ? selectedBaselineClip.value : selectedClip.value;
       if (deepmimic.value) {
-        const count = Number(asBaseline ? baselineSettings.numEnvs : parameters.numEnvs);
-        const iterationCount = Number(
-          asBaseline ? baselineSettings.iterations : parameters.iterations,
-        );
-        const randomSeed = Number(asBaseline ? baselineSettings.seed : parameters.seed);
-        if (!supportsDeepmimic.value || !bundle)
-          throw new Error("DeepMimic 需要当前模拟机为 official XL330，并选择匹配的动作包");
-        if (
-          !Number.isSafeInteger(count) ||
-          count < 1 ||
-          !Number.isSafeInteger(iterationCount) ||
-          iterationCount < 1 ||
-          !Number.isSafeInteger(randomSeed) ||
-          randomSeed < 0 ||
-          randomSeed > 2147483647
-        )
-          throw new Error("环境数和迭代数须为正整数，种子须为 0 到 2147483647");
+        if (!supportsDeepmimic.value || !clip)
+          throw new Error("DeepMimic 需要当前模拟机为 official XL330，并选择奖励来源");
         reference = {
-          bundleId: bundle.id,
-          numEnvs: count,
-          iterations: iterationCount,
-          seed: randomSeed,
+          clipId: clip.kind === "clip" ? clip.id : null,
+          recordingId: clip.kind === "recording" ? clip.recording_id : null,
+          ...overrides,
           baseline: asBaseline,
         };
       }
@@ -494,9 +564,9 @@ export const TrainingPage = defineComponent(() => {
         virtualMachineId: machine.id,
         policyId: reference ? null : policyId.value || null,
         experimentId:
-          asBaseline && bundle
+          asBaseline && clip
             ? uniqueExperimentId(
-                `${baselineMethod}-${teacherSlug(bundle.recording_id, bundle.name)}`,
+                `${baselineMethod}-${teacherSlug(clip.recording_id, clip.name)}`,
                 usedExperimentIds.value,
               )
             : mode === "fresh"
@@ -504,10 +574,12 @@ export const TrainingPage = defineComponent(() => {
               : selectedExperimentId.value,
         replaceExistingExperiment:
           !asBaseline && mode === "fresh" && canReplaceExperiment.value && replaceExperiment.value,
-        recipe: reference ? (asBaseline ? baselineMethod : "deepmimic") : recipe.value.trim(),
-        teacherMotionProvenance: reference
-          ? `deepmimic-bundle:${reference.bundleId}`
-          : teacherMotionProvenance.value.trim(),
+        recipe: reference
+          ? asBaseline
+            ? baselineMethod
+            : "deepmimic"
+          : recipe.value.trim(),
+        teacherMotionProvenance: reference ? "" : teacherMotionProvenance.value.trim(),
         datasetPath: null,
         deepmimic: reference,
       });
@@ -608,28 +680,42 @@ export const TrainingPage = defineComponent(() => {
     }
   };
   const openPublication = () => {
-    if (!canOpenPublication.value || !selectedRound.value) return;
+    const round = selectedRound.value;
+    const fallback =
+      rounds.value.find((item) => item.record.taskId === task.value && item.checkpoints.length) ??
+      rounds.value.find((item) => item.checkpoints.length);
+    const target = round?.checkpoints.length ? round : fallback;
     error.value = null;
     publicationName.value = null;
     publicationTargetId.value = "";
     publicationMessage.value = "";
-    histories.publication.experimentId = selectedRound.value.record.experimentId;
-    histories.publication.runId = selectedRound.value.record.runId;
+    publicationTaskId.value = target?.record.taskId ?? "";
+    histories.publication.experimentId = target?.record.experimentId ?? "";
+    histories.publication.runId = target?.record.runId ?? "";
     publicationOpen.value = true;
-    void refreshPublicationTargets();
   };
-  const roundPolling = useIntervalFn(() => void refreshRounds(true), 5000, { immediate: false });
+  watch(publicationTasks, (availableTasks) => {
+    if (publicationOpen.value && !availableTasks.includes(publicationTaskId.value)) {
+      publicationTaskId.value = availableTasks.includes(task.value)
+        ? task.value
+        : (availableTasks[0] ?? "");
+    }
+  });
   watch(
-    () => publicationOpen.value && running.value,
-    (active) => {
-      if (active) {
-        void refreshRounds(true);
-        roundPolling.resume();
-      } else {
-        roundPolling.pause();
-      }
+    () => publicationOpen.value && canPublish.value,
+    (available) => {
+      if (available && !publicationTargets.value.length) void refreshPublicationTargets();
     },
   );
+  const roundPolling = useIntervalFn(() => void refreshRounds(true), 5000, { immediate: false });
+  watch(running, (active) => {
+    if (active) {
+      void refreshRounds(true);
+      roundPolling.resume();
+    } else {
+      roundPolling.pause();
+    }
+  });
   const clearCandidatePreview = () => {
     previewEpoch++;
     playback.pause();
@@ -638,20 +724,25 @@ export const TrainingPage = defineComponent(() => {
     candidatePreview.value = undefined;
     previewing.value = false;
   };
-  const previewCandidate = async () => {
+  const checkpointRequest = () => {
     const runId = selectedRound.value?.record.runId;
-    const checkpointId = selectedCheckpoint.value?.id;
-    const virtualMachineId = selectedMachine.value?.id;
-    if (!runId || !checkpointId || !virtualMachineId || previewing.value) return;
+    const checkpointId = previewCheckpoint.value?.id;
+    const virtualMachineId = previewMachine.value?.id;
+    if (!runId || !checkpointId || !virtualMachineId) return null;
+    return { runId, checkpointId, virtualMachineId };
+  };
+  const previewCandidate = async () => {
+    const request = checkpointRequest();
+    if (!request || !canPreview.value || previewing.value) return;
+    checkpointChoice.value = request.checkpointId;
     clearCandidatePreview();
     const epoch = previewEpoch;
     previewing.value = true;
     error.value = null;
     try {
-      const preview = await commands.trainingPreview({ runId, checkpointId, virtualMachineId });
+      const preview = await commands.trainingPreview(request);
       if (alive && epoch === previewEpoch) {
         candidatePreview.value = preview;
-        if (preview.frames.length > 1) playback.resume();
       }
     } catch (reason) {
       if (alive && epoch === previewEpoch)
@@ -660,21 +751,35 @@ export const TrainingPage = defineComponent(() => {
       if (alive && epoch === previewEpoch) previewing.value = false;
     }
   };
-  watch(
-    [
-      publicationOpen,
-      () => selectedRound.value?.record.runId,
-      () => selectedCheckpoint.value?.id,
-      () => selectedMachine.value?.id,
-    ],
-    clearCandidatePreview,
-  );
+  const addTemporary = async () => {
+    const request = checkpointRequest();
+    if (!request || addingTemporary.value) return;
+    addingTemporary.value = true;
+    error.value = null;
+    try {
+      const policy = await commands.trainingAddTemporaryOnnx(request);
+      store.state.policies = await commands.policyList();
+      store.state.selectedVirtualMachine = request.virtualMachineId;
+      store.state.selectedPolicyId = policy.id;
+      store.state.previewInput = inputForPolicy(policy);
+      showMessage("已临时添加到 ONNX，本次启动有效。", { type: "success" });
+    } catch (reason) {
+      if (alive) error.value = reason instanceof Error ? reason.message : String(reason);
+    } finally {
+      addingTemporary.value = false;
+    }
+  };
+  watch([publicationOpen, baselineOpen, () => selectedRound.value?.record.runId], () => {
+    checkpointChoice.value = "";
+    previewMachineId.value = "";
+    clearCandidatePreview();
+  });
   const publish = async () => {
     const parent = selectedRound.value;
-    const checkpoint = selectedCheckpoint.value;
+    const checkpoint = previewCheckpoint.value;
     const name = chosenPublicationName.value;
     const appendTo = publicationTargetId.value || null;
-    if (publishing.value || parent?.progress?.phase !== "finished" || !checkpoint || !name) return;
+    if (publishing.value || !canPublish.value || !parent || !checkpoint || !name) return;
     publishing.value = true;
     error.value = null;
     publicationMessage.value = "";
@@ -716,7 +821,7 @@ export const TrainingPage = defineComponent(() => {
     void refreshRounds();
     policyId.value = store.state.selectedPolicyId ?? "";
     restore(progress.value);
-    void refreshBundles();
+    void refreshClips();
     const epoch = formEpoch;
     void commands
       .trainingStatus()
@@ -729,6 +834,48 @@ export const TrainingPage = defineComponent(() => {
       })
       .catch(() => undefined);
   });
+  const renderPreviewSource = () =>
+    selectedRound.value?.checkpoints.length ? (
+      <section class={style.form} aria-label="模型预览设置">
+        {previewMachines.value.length > 0 && (
+          <label>
+            <span>预览模拟机</span>
+            <Select
+              value={previewMachine.value?.id ?? ""}
+              onSelectionChange={(select) => {
+                previewMachineId.value = select.value;
+                clearCandidatePreview();
+              }}
+            >
+              {previewMachines.value.map((machine) => (
+                <option value={machine.id} key={machine.id}>
+                  {machine.name}
+                </option>
+              ))}
+            </Select>
+          </label>
+        )}
+        {!previewMachine.value && <p>没有与当前训练模型匹配的模拟机。</p>}
+        {!!selectedRound.value?.checkpoints.length && (
+          <label>
+            <span>预览保存点</span>
+            <Select
+              value={previewCheckpoint.value?.id ?? ""}
+              onSelectionChange={(select) => {
+                checkpointChoice.value = select.value;
+                clearCandidatePreview();
+              }}
+            >
+              {selectedRound.value.checkpoints.map((checkpoint) => (
+                <option key={checkpoint.id} value={checkpoint.id}>
+                  第 {checkpoint.iteration} 次更新
+                </option>
+              ))}
+            </Select>
+          </label>
+        )}
+      </section>
+    ) : null;
   const renderHistoryFields = (disabled: boolean) => (
     <>
       {(experimentIds.value.length > 0 || baselineHistory.value) && (
@@ -775,9 +922,11 @@ export const TrainingPage = defineComponent(() => {
                 ? "正在读取训练历史…"
                 : roundsError.value
                   ? "读取训练历史失败"
-                  : baselineHistory.value
-                    ? "未选择历史轮次"
-                    : "当前模拟机没有匹配的历史轮次"}
+                  : publicationOpen.value
+                    ? "暂无可用的训练保存点"
+                    : baselineHistory.value
+                      ? "未选择历史轮次"
+                      : "当前模拟机没有匹配的历史轮次"}
             </option>
           )}
           {historyRounds.value.map((round) => (
@@ -792,7 +941,7 @@ export const TrainingPage = defineComponent(() => {
                   : "普通训练 · ")}
               {(progress.value?.runId === round.record.runId
                 ? progress.value.phase
-                : round.progress?.phase) ?? "未启动"}
+                : round.progress?.phase) ?? (round.checkpoints.length ? "已有保存点" : "未启动")}
             </option>
           ))}
         </Select>
@@ -828,7 +977,7 @@ export const TrainingPage = defineComponent(() => {
   const renderIteration = (source: TrainingProvenance, round?: number) => (
     <div class={style.metadata} key={round}>
       {round !== undefined && <span>第 {round} 轮</span>}
-      <span>动作包：{rewardSourceName(source.bundleId)}</span>
+      <span>参考片段：{referenceName(source.bundleId)}</span>
       <span>seed {source.seed}</span>
       <span>
         {source.numEnvs} 环境 × {source.iterations} 次迭代
@@ -861,16 +1010,21 @@ export const TrainingPage = defineComponent(() => {
           <div class={style.publicationActions}>
             <button
               type="button"
-              disabled={previewing.value || !selectedCheckpoint.value || !selectedMachine.value}
+              disabled={previewing.value || !canPreview.value}
               onClick={() => void previewCandidate()}
             >
               {previewing.value ? "预览中…" : "预览"}
             </button>
             <button
               type="button"
-              disabled={
-                publishing.value || !canOpenPublication.value || publicationNameExists.value
-              }
+              disabled={addingTemporary.value || !previewCheckpoint.value || !previewMachine.value}
+              onClick={() => void addTemporary()}
+            >
+              {addingTemporary.value ? "添加中…" : "临时添加到 ONNX"}
+            </button>
+            <button
+              type="button"
+              disabled={publishing.value || !canPublish.value || publicationNameExists.value}
               onClick={() => void publish()}
             >
               {publishing.value ? "发布中…" : "发布"}
@@ -886,6 +1040,13 @@ export const TrainingPage = defineComponent(() => {
             </button>
             <button
               type="button"
+              disabled={loadingRounds.value}
+              onClick={() => void refreshRounds()}
+            >
+              刷新训练结果
+            </button>
+            <button
+              type="button"
               disabled={publishing.value}
               onClick={() => {
                 publicationOpen.value = false;
@@ -897,33 +1058,60 @@ export const TrainingPage = defineComponent(() => {
           </div>
         </header>
         <div class={style.form}>
+          {publicationTasks.value.length > 0 && (
+            <label>
+              <span>训练任务</span>
+              <Select
+                value={publicationTaskId.value}
+                onSelectionChange={(select) => {
+                  publicationTaskId.value = selectValue(select, publicationTaskId.value);
+                  histories.publication.experimentId = "";
+                  histories.publication.runId = "";
+                }}
+              >
+                {publicationTasks.value.map((id) => (
+                  <option value={id} key={id}>
+                    {id}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          )}
           {renderHistoryFields(publishing.value)}
-          <label>
-            <span>追加到</span>
-            <Select
-              value={publicationTargetId.value}
-              disabled={publishing.value || loadingPublicationTargets.value}
-              onSelectionChange={(select) => (publicationTargetId.value = select.value)}
-            >
-              <option value="">新建发布</option>
-              {compatiblePublicationTargets.value.map((target) => (
-                <option key={target.id} value={target.id}>
-                  {target.name}
-                </option>
-              ))}
-            </Select>
-          </label>
-          <label>
-            <span>策略名称</span>
-            <input
-              value={publicationName.value ?? defaultPublicationName.value}
-              placeholder={defaultPublicationName.value}
-              disabled={publishing.value}
-              onInput={(event) => (publicationName.value = inputValue(event))}
-            />
-          </label>
+          {renderPreviewSource()}
+          {!!round && (
+            <>
+              <label>
+                <span>追加到</span>
+                <Select
+                  value={publicationTargetId.value}
+                  disabled={publishing.value || loadingPublicationTargets.value}
+                  onSelectionChange={(select) => (publicationTargetId.value = select.value)}
+                >
+                  <option value="">新建发布</option>
+                  {compatiblePublicationTargets.value.map((target) => (
+                    <option key={target.id} value={target.id}>
+                      {target.name}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+              <label>
+                <span>策略名称</span>
+                <input
+                  value={publicationName.value ?? defaultPublicationName.value}
+                  placeholder={defaultPublicationName.value}
+                  disabled={publishing.value}
+                  onInput={(event) => (publicationName.value = inputValue(event))}
+                />
+              </label>
+            </>
+          )}
         </div>
-        {publicationNameExists.value && <p class={style.error}>已有同名策略，请修改策略名称。</p>}
+        {roundsError.value && <p role="alert">{roundsError.value}</p>}
+        {canPublish.value && publicationNameExists.value && (
+          <p class={style.error}>已有同名策略，请修改策略名称。</p>
+        )}
         {previewSummary.value && (
           <p role="status" class={style.metadata}>
             {previewSummary.value}
@@ -944,44 +1132,25 @@ export const TrainingPage = defineComponent(() => {
     );
   };
 
-  const renderParameters = (fields: typeof parameters) => (
-    <>
-      <label>
-        <span>并行环境数</span>
-        <input
-          type="number"
-          min="1"
-          step="1"
-          value={fields.numEnvs}
-          disabled={busy.value}
-          onInput={(event) => (fields.numEnvs = inputValue(event))}
-        />
-      </label>
-      <label>
-        <span>迭代数</span>
-        <input
-          type="number"
-          min="1"
-          step="1"
-          value={fields.iterations}
-          disabled={busy.value}
-          onInput={(event) => (fields.iterations = inputValue(event))}
-        />
-      </label>
-      <label>
-        <span>随机种子</span>
-        <input
-          type="number"
-          min="0"
-          max="2147483647"
-          step="1"
-          value={fields.seed}
-          disabled={busy.value}
-          onInput={(event) => (fields.seed = inputValue(event))}
-        />
-      </label>
-    </>
-  );
+  const renderParameters = (fields: typeof parameters) =>
+    numericFields.map(([key, name, label]) => {
+      const rule = parameter(name);
+      return (
+        <label key={key}>
+          <span>{label}</span>
+          <input
+            type="number"
+            min={rule?.minimum ?? undefined}
+            max={rule?.maximum ?? undefined}
+            step={rule?.kind === "number" ? "any" : "1"}
+            placeholder={String(rule?.defaultValue ?? "任务默认")}
+            value={fields[key]}
+            disabled={busy.value}
+            onInput={(event) => (fields[key] = inputValue(event))}
+          />
+        </label>
+      );
+    });
 
   const renderTrainButton = (disabled: boolean) => (
     <div class={style.actions}>
@@ -1005,12 +1174,54 @@ export const TrainingPage = defineComponent(() => {
     return baseline === asBaseline ? renderProgress(current) : null;
   };
 
+  const renderClipOptions = (id: string, available: boolean) => (
+    <>
+      <option value="">请选择录制或片段</option>
+      {id && !available && (
+        <option value={id} disabled>
+          {id}（来源不可用）
+        </option>
+      )}
+      {availableReferences.value.map((item) => (
+        <option key={item.id} value={item.id}>
+          {item.label}
+        </option>
+      ))}
+    </>
+  );
+
+  const renderRewardSource = (id: string, available: boolean, select: (id: string) => void) => (
+    <div>
+      <div class={style.rewardSource}>
+        <label>
+          <span>奖励来源</span>
+          <Select
+            value={id}
+            disabled={busy.value || loadingClips.value}
+            onSelectionChange={(element) => select(selectValue(element, id))}
+          >
+            {renderClipOptions(id, available)}
+          </Select>
+        </label>
+        <button
+          class={style.refreshSource}
+          type="button"
+          disabled={loadingClips.value || busy.value}
+          onClick={() => void refreshClips()}
+        >
+          刷新
+        </button>
+      </div>
+      {clipError.value && <p class={style.error}>{clipError.value}</p>}
+    </div>
+  );
+
   const renderBaselinePage = () => (
     <div class={style.content}>
       <header class={style.header}>
         <h2>基线对照</h2>
         <div class={style.publicationActions}>
-          <button type="button" disabled={!canOpenPublication.value} onClick={openPublication}>
+          <button type="button" onClick={openPublication}>
             策略发布
           </button>
           <button
@@ -1026,14 +1237,14 @@ export const TrainingPage = defineComponent(() => {
       </header>
       <div class={style.form}>
         {renderHistoryFields(preparing.value)}
-        <small class={style.metadata}>
-          当前动作：
-          {baselineSettings.bundleId ? rewardSourceName(baselineSettings.bundleId) : "未选择"}
-        </small>
+        {renderRewardSource(baselineSettings.clipId, Boolean(selectedBaselineClip.value), (id) => {
+          baselineSettings.clipId = id;
+          formEpoch++;
+        })}
         <Checkbox label="PPO 基线" stacked checked disabled />
         {renderParameters(baselineSettings)}
         {renderTrainButton(
-          loadingRounds.value || !supportsDeepmimic.value || !selectedBaselineBundle.value,
+          loadingRounds.value || !supportsDeepmimic.value || !selectedBaselineClip.value,
         )}
       </div>
       {error.value && <p class={style.error}>{error.value}</p>}
@@ -1048,12 +1259,12 @@ export const TrainingPage = defineComponent(() => {
         <div class={style.publicationActions}>
           <button
             type="button"
-            disabled={!deepmimic.value || loadingBundles.value || loadingRounds.value}
+            disabled={!deepmimic.value || loadingClips.value || loadingRounds.value}
             onClick={openBaseline}
           >
             基线对照
           </button>
-          <button type="button" disabled={!canOpenPublication.value} onClick={openPublication}>
+          <button type="button" onClick={openPublication}>
             策略发布
           </button>
         </div>
@@ -1072,10 +1283,10 @@ export const TrainingPage = defineComponent(() => {
                 ? "任务读取失败"
                 : store.state.trainingTasks === null
                   ? "正在读取任务…"
-                  : "DeepMimic 任务未注册"}
+                  : "请选择任务"}
             </option>
             {tasks.value.map((id) => (
-              <option key={id} value={id} disabled={id !== deepmimicTask}>
+              <option key={id} value={id} disabled={!taskSelectable(id)}>
                 {id}
               </option>
             ))}
@@ -1097,54 +1308,18 @@ export const TrainingPage = defineComponent(() => {
           >
             <option value="fresh">从头训练</option>
             <option value="resume" disabled={!selectedCheckpoint.value}>
-              {previousRewardSource.value
-                ? `继续训练（${previousRewardSource.value}）`
-                : "继续训练"}
+              继续训练（恢复完整训练状态）
             </option>
             <option value="adapt" disabled={!selectedCheckpoint.value}>
-              {deepmimic.value
-                ? "继续训练（切换奖励来源）"
-                : "适配（继承 actor，重置 critic 和优化器）"}
+              适配（继承 actor，重置 critic 和优化器）
             </option>
           </Select>
         </label>
-        {deepmimic.value && (
-          <>
-            <label>
-              <span>奖励来源</span>
-              <Select
-                value={bundleId.value}
-                disabled={busy.value || loadingBundles.value || rewardSourceLocked.value}
-                onSelectionChange={(select) => {
-                  if (!rewardSourceLocked.value)
-                    bundleId.value = selectValue(select, bundleId.value);
-                }}
-              >
-                <option value="">请选择已发布的动作包</option>
-                {rewardSourceLocked.value && bundleId.value && !selectedBundle.value && (
-                  <option value={bundleId.value}>{bundleId.value}</option>
-                )}
-                {compatibleBundles.value.map((bundle) => (
-                  <option key={bundle.id} value={bundle.id}>
-                    {bundle.name} · {bundle.frames} 帧 · {bundle.duration_s?.toFixed(2) ?? "—"} s ·{" "}
-                    {bundle.playback}
-                  </option>
-                ))}
-              </Select>
-            </label>
-            <button
-              type="button"
-              disabled={loadingBundles.value || busy.value}
-              onClick={() => void refreshBundles()}
-            >
-              刷新动作包
-            </button>
-            {bundleError.value && <p class={style.error}>{bundleError.value}</p>}
-            {!loadingBundles.value && !compatibleBundles.value.length && (
-              <p>暂无匹配的动作包，请先在日志中转换 XL330 录制。</p>
-            )}
-          </>
-        )}
+        {deepmimic.value &&
+          renderRewardSource(clipId.value, Boolean(selectedClip.value), (id) => {
+            clipId.value = id;
+            formEpoch++;
+          })}
         {initializationMode.value === "adapt" && (
           <Checkbox
             label="重置观测归一化统计"
@@ -1229,13 +1404,9 @@ export const TrainingPage = defineComponent(() => {
             />
           </>
         )}
-        {deepmimic.value && (
-          <>
-            {renderParameters(parameters)}
-            {selectedMachine.value && !supportsDeepmimic.value && (
-              <p>DeepMimic 需要 official XL330 模拟机。</p>
-            )}
-          </>
+        {deepmimic.value && renderParameters(parameters)}
+        {deepmimic.value && selectedMachine.value && !supportsDeepmimic.value && (
+          <p>DeepMimic 需要 official XL330 模拟机。</p>
         )}
         {initializationMode.value === "fresh" && (
           <div class={style.experimentName}>
@@ -1265,11 +1436,8 @@ export const TrainingPage = defineComponent(() => {
           loadingRounds.value ||
             (!!roundsError.value && !initializationChoice.value) ||
             (initializationMode.value !== "fresh" && !selectedCheckpoint.value) ||
-            !deepmimic.value ||
-            !supportsDeepmimic.value ||
-            !selectedBundle.value,
+            !deepmimic.value || !supportsDeepmimic.value || !selectedClip.value,
         )}
-        <TaskConfiguration taskId={task.value} />
       </div>
 
       {task.value && !deepmimic.value && teacherPolicies.value.length > 0 && (
@@ -1336,7 +1504,21 @@ export const TrainingPage = defineComponent(() => {
 
   return () => (
     <>
-      <SceneStage training={candidateFrame.value ?? store.state.trainingFrame} />
+      <SceneStage
+        training={
+          publicationOpen.value ? (candidateFrame.value ?? null) : store.state.trainingFrame
+        }
+        onMeshesReady={(scene) => {
+          const preview = candidatePreview.value;
+          if (
+            publicationOpen.value &&
+            preview &&
+            preview.scene === toRaw(scene) &&
+            preview.frames.length > 1
+          )
+            playback.resume();
+        }}
+      />
       <section
         class={style.trainingPage}
         aria-label={

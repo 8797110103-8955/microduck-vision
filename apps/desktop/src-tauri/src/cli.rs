@@ -22,8 +22,8 @@ use crate::{
 #[command(
     name = "",
     no_binary_name = true,
-    about = "Train DeepMimic policies and preview saved checkpoints",
-    after_help = "See train --help and preview --help for command options."
+    about = "Query training tasks, train policies and preview saved checkpoints",
+    after_help = "See tasks --help, train --help and preview --help for command options."
 )]
 struct Cli {
     /// Directory containing machines.toml. On Windows, defaults to the desktop app's config directory.
@@ -35,13 +35,21 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// List registered MJLab tasks or show the registered defaults for one task.
+    Tasks {
+        #[arg(long)]
+        task: Option<String>,
+    },
     /// Train DeepMimic on a configured virtual machine.
     Train(TrainArgs),
+    /// Serve native recording data to a Python training provider.
+    #[command(hide = true)]
+    TrainingData,
     /// Replay a saved training checkpoint on a virtual machine.
     ///
     /// Runs without opening the desktop window. Prints a JSON report with
     /// displacement, minimum height, maximum tilt, and upright fraction. Saves
-    /// report.json and samples.jsonl under trainings/previews/preview-<id>/.
+    /// the report, diagnostics and control samples in logs/preview-<id>.jsonl.
     #[command(
         after_help = "Example\n  preview --machine MACHINE_ID --run-id RUN_ID --checkpoint CHECKPOINT_ID"
     )]
@@ -69,17 +77,20 @@ struct TrainArgs {
     /// Virtual machine ID from machines.toml.
     #[arg(long)]
     machine: String,
-    /// ID of the published DeepMimic motion bundle.
+    /// ID of the recording clip used as the DeepMimic reference.
+    #[arg(long, required_unless_present = "recording", conflicts_with = "recording")]
+    clip: Option<String>,
+    /// ID of a complete recording. Python chooses a usable reference interval.
     #[arg(long)]
-    bundle: String,
+    recording: Option<String>,
     #[arg(long)]
     experiment_id: Option<String>,
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
-    num_envs: u32,
+    num_envs: Option<u32>,
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
-    iterations: u32,
-    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(..=2147483647))]
-    seed: u32,
+    iterations: Option<u32>,
+    #[arg(long, value_parser = clap::value_parser!(u32).range(..=2147483647))]
+    seed: Option<u32>,
     /// Run the PPO baseline.
     #[arg(long)]
     baseline: bool,
@@ -150,7 +161,8 @@ impl TrainArgs {
                     reset_normalization: self.reset_normalization,
                 });
         let options = TrainingOptions {
-            bundle_id: self.bundle,
+            clip_id: self.clip,
+            recording_id: self.recording,
             num_envs: self.num_envs,
             iterations: self.iterations,
             seed: self.seed,
@@ -166,7 +178,7 @@ impl TrainArgs {
             policy_id: None,
             experiment_id: self.experiment_id,
             recipe: options.method().into(),
-            teacher_motion_provenance: options.bundle_id.clone(),
+            teacher_motion_provenance: String::new(),
             dataset_path: None,
             deepmimic: Some(options),
         };
@@ -213,6 +225,20 @@ fn run_flags(cli: Cli) -> Result<(), String> {
         .or_else(default_config_directory)
         .ok_or("pass --config-dir with the directory containing machines.toml")?;
     match cli.command {
+        Command::TrainingData => crate::training::source_api::run(&config),
+        Command::Tasks { task } => {
+            let project = microduck_training::bundle::project()?;
+            let output = match task {
+                Some(task_id) => serde_json::to_string(
+                    &microduck_training::launch::task_configuration(&project, Some(&config), &task_id)?,
+                ),
+                None => serde_json::to_string(
+                    &microduck_training::launch::registered_tasks(&project, Some(&config))?,
+                ),
+            }.map_err(|error| error.to_string())?;
+            println!("{output}");
+            Ok(())
+        }
         Command::Train(args) => {
             let (input, plan) = args.into_request()?;
             process::run_cli(&config, input, plan)

@@ -170,9 +170,11 @@ class ReferenceMetrics(RecorderTerm):
         self.stream.close()
 
 
-def install_reference(cfg, bundle, run_dir, *, recipe=None, with_reset=True):
+def install_reference(cfg, bundle, run_dir, *, recipe=None, with_reset=True, expected_hash=None):
     recipe = default_recipe() if recipe is None else recipe
     motion = ReferenceMotion(bundle)
+    if expected_hash is not None and motion.manifest_sha256 != expected_hash:
+        raise ValueError("DeepMimic bundle manifest changed before installing the reference")
     if motion.manifest["body"]["model_kind"] != "xl330":
         raise ValueError("DeepMimic task requires an XL330 source")
     parameters = {

@@ -1,10 +1,14 @@
 //! JSON Lines diagnostics for application events and hardware control-loop I/O.
 
-use std::fs::{OpenOptions, create_dir_all};
-use std::io::Write;
+use std::cell::RefCell;
+use std::fs::{File, OpenOptions, create_dir_all};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
 
 use crate::runtime::policy::inference::PolicyTrace;
 
@@ -47,6 +51,88 @@ fn timestamp_millis() -> u128 {
         .unwrap_or_default()
 }
 
+#[derive(Serialize)]
+struct LogRecord<'a, T> {
+    timestamp_ms: u64,
+    app_session_id: &'a str,
+    category: &'a str,
+    level: &'a str,
+    event: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<&'a str>,
+    context: T,
+}
+
+impl<'a, T> LogRecord<'a, T> {
+    fn new(category: &'a str, level: &'a str, event: &'a str, context: T) -> Self {
+        Self {
+            timestamp_ms: timestamp_millis() as u64,
+            app_session_id: crate::runtime::recordings::app_session_id(),
+            category,
+            level,
+            event,
+            message: None,
+            context,
+        }
+    }
+}
+
+fn write_json_line(mut writer: impl Write, record: &impl Serialize) -> std::io::Result<()> {
+    serde_json::to_writer(&mut writer, record)?;
+    writeln!(writer)
+}
+
+/// A buffered log for a single operation that needs its own complete event stream.
+pub(crate) struct OperationLog {
+    path: PathBuf,
+    category: &'static str,
+    writer: Rc<RefCell<BufWriter<File>>>,
+}
+
+impl OperationLog {
+    pub(crate) fn create(
+        config: Option<&Path>,
+        name: &str,
+        category: &'static str,
+    ) -> std::io::Result<Self> {
+        let root = log_directory(config);
+        create_dir_all(&root)?;
+        let path = root.join(format!("{name}-{}.jsonl", uuid::Uuid::new_v4()));
+        let writer = Rc::new(RefCell::new(BufWriter::new(File::create_new(&path)?)));
+        Ok(Self { path, category, writer })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn write<T: Serialize + ?Sized>(
+        &self,
+        level: &str,
+        event: &str,
+        context: &T,
+    ) -> Result<(), String> {
+        let record = LogRecord::new(self.category, level, event, context);
+        write_json_line(&mut *self.writer.borrow_mut(), &record).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn flush(&self) -> Result<(), String> {
+        self.writer.borrow_mut().flush().map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn capture_diagnostics<T>(&self, run: impl FnOnce() -> T) -> T {
+        let writer = Rc::clone(&self.writer);
+        with_diagnostic_sink(
+            move |event| {
+                if let Err(error) = write_json_line(&mut *writer.borrow_mut(), event) {
+                    eprintln!("diagnostic write failed: {error}");
+                }
+            },
+            run,
+        )
+    }
+}
+
 fn append_line(path: &Path, line: &str) {
     let event = line.split_whitespace().next().unwrap_or("event");
     let level =
@@ -57,15 +143,11 @@ fn append_line(path: &Path, line: &str) {
         } else {
             "info"
         };
-    enqueue(
-        path,
-        serde_json::json!({
-            "timestamp_ms":timestamp_millis() as u64, "app_session_id":crate::runtime::recordings::app_session_id(),
-            "category":event.split('_').next().unwrap_or("control"),"level":level,
-            "event":event,"message":line,
-            "context":contexts().lock().ok().and_then(|contexts| contexts.get(path).cloned()),
-        }),
-    );
+    let category = event.split('_').next().unwrap_or("control");
+    let context = contexts().lock().ok().and_then(|contexts| contexts.get(path).cloned());
+    let mut record = LogRecord::new(category, level, event, context);
+    record.message = Some(line);
+    enqueue(path, serde_json::json!(record));
 }
 
 pub(crate) fn diagnostic(
@@ -75,13 +157,8 @@ pub(crate) fn diagnostic(
     event: &str,
     context: serde_json::Value,
 ) {
-    enqueue(
-        &current_log_file(config),
-        serde_json::json!({
-            "timestamp_ms":timestamp_millis() as u64,"app_session_id":crate::runtime::recordings::app_session_id(),
-            "category":category,"level":level,"event":event,"context":context,
-        }),
-    );
+    let record = LogRecord::new(category, level, event, context);
+    enqueue(&current_log_file(config), serde_json::json!(record));
 }
 
 pub(crate) fn frontend_diagnostic(config: Option<&Path>, message: String) {
@@ -107,8 +184,7 @@ fn write_event(path: &Path, event: &serde_json::Value) -> std::io::Result<()> {
         create_dir_all(parent)?;
     }
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    serde_json::to_writer(&mut file, event)?;
-    writeln!(file)
+    write_json_line(&mut file, event)
 }
 
 #[cfg(not(test))]
@@ -120,7 +196,6 @@ enum DiagnosticPacket {
 #[cfg(not(test))]
 fn diagnostic_queue() -> &'static std::sync::mpsc::SyncSender<DiagnosticPacket> {
     use std::collections::HashMap;
-    use std::io::BufWriter;
     use std::sync::{OnceLock, mpsc};
     static QUEUE: OnceLock<mpsc::SyncSender<DiagnosticPacket>> = OnceLock::new();
     QUEUE.get_or_init(|| {
@@ -147,10 +222,7 @@ fn diagnostic_queue() -> &'static std::sync::mpsc::SyncSender<DiagnosticPacket> 
                             }
                         }
                         let file = files.get_mut(&path).expect("opened log");
-                        if let Err(error) = serde_json::to_writer(&mut *file, &event)
-                            .map_err(std::io::Error::other)
-                            .and_then(|()| writeln!(file))
-                        {
+                        if let Err(error) = write_json_line(file, &event) {
                             eprintln!("diagnostic write failed: {error}");
                         }
                     }
@@ -192,7 +264,38 @@ pub(crate) fn flush() {
     }
 }
 
+type DiagnosticSink = Box<dyn Fn(&serde_json::Value)>;
+
+thread_local! {
+    static DIAGNOSTIC_SINK: RefCell<Option<DiagnosticSink>> = const { RefCell::new(None) };
+}
+
+fn with_diagnostic_sink<T>(
+    sink: impl Fn(&serde_json::Value) + 'static,
+    run: impl FnOnce() -> T,
+) -> T {
+    struct RestoreSink(Option<DiagnosticSink>);
+    impl Drop for RestoreSink {
+        fn drop(&mut self) {
+            DIAGNOSTIC_SINK.with(|current| current.replace(self.0.take()));
+        }
+    }
+
+    let _restore = RestoreSink(DIAGNOSTIC_SINK.with(|current| current.replace(Some(Box::new(sink)))));
+    run()
+}
+
 fn enqueue(path: &Path, event: serde_json::Value) {
+    if DIAGNOSTIC_SINK.with(|sink| {
+        if let Some(sink) = &*sink.borrow() {
+            sink(&event);
+            true
+        } else {
+            false
+        }
+    }) {
+        return;
+    }
     #[cfg(test)]
     if let Err(error) = write_event(path, &event) {
         eprintln!("diagnostic write failed: {error}");

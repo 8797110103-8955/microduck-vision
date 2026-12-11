@@ -50,7 +50,7 @@ pub(crate) fn start_recording(
     if state.recorder.is_active() {
         return Err("已有运行采集，请先停止".into());
     }
-    let policy = policy::list(state.config_dir.as_deref())?
+    let policy = crate::runtime::policy::temporary::list(state, false)?
         .into_iter()
         .find(|entry| entry.id == policy_id && entry.cached && entry.selected)
         .ok_or("请选择已缓存的 ONNX 策略")?;
@@ -66,6 +66,21 @@ pub(crate) fn start_recording(
     let machine =
         crate::runtime::machines::machine_resolution::virtual_machine(state, &virtual_machine_id)?;
     let body = crate::runtime::machines::machine_resolution::body_profile(&machine.body_id)?;
+    if crate::runtime::policy::temporary::is_temporary(&policy_id) {
+        let selected = state
+            .temporary_policies
+            .lock()
+            .map_err(|error| error.to_string())?
+            .selected(&policy_id)?;
+        if selected.machine_id != virtual_machine_id {
+            return Err("请切换到添加临时 ONNX 时使用的模拟机".into());
+        }
+        if status(state)?.is_some_and(|status| {
+            status.active_body.is_some_and(|body| body.physical_machine_id.is_some())
+        }) {
+            return Err("请先切回模拟机，再采集临时 ONNX".into());
+        }
+    }
     close_locked(state, crate::types::RuntimeCloseScope::Runtime)?;
     let start = (|| {
         preview::open_locked(state, virtual_machine_id)?;
@@ -218,7 +233,7 @@ pub(crate) fn select_body(
         return Err("请先停止采集，再切换机器".into());
     }
     state.validate_runtime_generation(Some(generation))?;
-    let (old_physical_id, old_virtual_id) = {
+    let (old_physical_id, old_virtual_id, temporary) = {
         let mut runtime = state.runtime_loop.lock().map_err(|e| e.to_string())?;
         validate_execution_generation(state, execution_generation)?;
         let runtime = runtime.as_mut().ok_or("runtime is closed")?;
@@ -253,8 +268,13 @@ pub(crate) fn select_body(
                 return Err("请先切换到真机对应的模拟机".into());
             }
         }
-        (old_physical_id, old_virtual_id)
+        (old_physical_id, old_virtual_id, execution.has_temporary_policy())
     };
+    if temporary {
+        let _ = crate::runtime::machines::machine_resolution::virtual_machine(state, &virtual_machine_id)?;
+        close_locked(state, crate::types::RuntimeCloseScope::Runtime)?;
+        return crate::runtime::session::preview::open_locked(state, virtual_machine_id);
+    }
     let machines = state.virtual_machines.lock().map_err(|e| e.to_string())?;
     let machine = machines
         .iter()
@@ -550,7 +570,7 @@ pub(crate) fn close(
     close_locked(state, scope)
 }
 
-fn close_locked(
+pub(super) fn close_locked(
     state: &DesktopState,
     scope: crate::types::RuntimeCloseScope,
 ) -> Result<(), String> {
@@ -1126,7 +1146,9 @@ fn open_locked(state: &DesktopState, input: LoopOpenInput) -> Result<FrontendLoo
         }
     };
     let policy_path = if let Some(policy_id) = policy_id {
-        if policy::is_training_policy(&policy_id) {
+        if policy::is_training_policy(&policy_id)
+            || crate::runtime::policy::temporary::is_temporary(&policy_id)
+        {
             return Err("本地训练策略需要模拟机预览".into());
         }
         let selected = policy::list(state.config_dir.as_deref())?

@@ -1,6 +1,7 @@
 """Exercise import boundaries in fresh interpreters, including vendor hooks."""
 
 import ast
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -68,7 +69,39 @@ class Guard(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, Guard())
 from training.runtime import task_config
 cfg = task_config("Mjlab-Velocity-Flat-MicroDuck", [], num_envs=1, iterations=1)
-assert cfg.agent.algorithm.class_name != "training.masked_ppo:MaskedPPO"
+assert cfg.agent.algorithm.class_name != "deepmimic.masked_ppo:MaskedPPO"
 assert not attempted, attempted
 assert not any(name.startswith("deepmimic") for name in sys.modules)
+''')
+
+    def test_subprocess_queries_emit_json_and_only_load_selected_method(self):
+        result = subprocess.run([sys.executable, "-B", "-m", "training.tasks"],
+                                env={**os.environ, "PYTHONPATH": str(PYTHON)},
+                                capture_output=True, text=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        listed = json.loads(result.stdout)
+        for task_id, allowed in (("Microduck-DeepMimic-Velstand-Flat-v1", "deepmimic"),):
+            self.assertEqual(listed.count(task_id), 1)
+            self.run_isolated(f'''
+import sys
+from training.tasks import task_configuration
+assert task_configuration({task_id!r})["taskId"] == {task_id!r}
+assert {allowed!r} + ".task" in sys.modules
+assert {allowed!r} + ".run" not in sys.modules
+''')
+
+    def test_rejects_a_task_registered_by_another_provider(self):
+        self.run_isolated('''
+from training.tasks import register_application_tasks
+register_application_tasks("Mjlab-Velocity-Flat-MicroDuck")
+from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, register_mjlab_task
+official = "Mjlab-Velocity-Flat-MicroDuck"
+for task in ("Microduck-DeepMimic-Velstand-Flat-v1",):
+    register_mjlab_task(task, load_env_cfg(official), load_env_cfg(official, play=True), load_rl_cfg(official))
+    try:
+        register_application_tasks(task)
+    except ValueError as error:
+        assert "already registered" in str(error)
+    else:
+        raise AssertionError("accepted another provider's registration")
 ''')

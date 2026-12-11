@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use crate::platform::logging;
 
-pub(crate) mod deepmimic;
-pub(crate) mod deepmimic_jobs;
+pub(crate) mod clips;
+mod source;
 use crate::runtime::policy::inference::PolicyTrace;
 use crate::types::{
     LoopStatus, RecordingComparison, RecordingExecution, RecordingExport, RecordingFrame,

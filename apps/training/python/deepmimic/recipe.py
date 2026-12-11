@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 
+from training.runtime import DEFAULT_NUM_ENVS
+
 
 def default_recipe():
     # Error scales are standard deviations in exp(-mean(error**2) / scale**2).
@@ -12,8 +14,8 @@ def default_recipe():
         "twist": [0.15, 0.0, 0.0],
         "head_command": [0.0] * 4,
         "body_command": [0.0] * 6,
-        "num_envs": 64,
-        "iterations": 50,
+        "num_envs": DEFAULT_NUM_ENVS,
+        "iterations": 100,
         "seed": 0,
         "domain_randomization": False,
         "initialization": "random_actor_and_critic",

@@ -60,7 +60,7 @@
   color: #b42318;
 }
 
-.conversion {
+.clipEditor {
   flex-basis: 100%;
   min-width: 0;
   padding: 16px;
@@ -81,7 +81,7 @@
   }
 }
 
-.conversionFields {
+.clipFields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
   align-items: end;
@@ -107,13 +107,58 @@
   }
 }
 
-.sourceInfo {
+.clipPreview {
   grid-column: 1 / -1;
-  margin: 0;
-  color: $muted;
+  min-width: 0;
 }
 
-.conversionResults {
+.clipViewer {
+  height: clamp(220px, 36vh, 340px);
+  overflow: hidden;
+  border: 1px solid $border;
+  border-radius: 8px;
+}
+
+.clipTimeline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+
+  output {
+    min-width: 64px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.clipScrubber {
+  display: grid;
+  flex: 1 1 150px;
+  gap: 3px;
+
+  input {
+    margin: 0;
+  }
+}
+
+.clipTrack {
+  position: relative;
+  height: 3px;
+  margin: 0 7px;
+  border-radius: 2px;
+  background: $border;
+
+  span {
+    position: absolute;
+    inset-block: 0;
+    border-radius: inherit;
+    background: $muted;
+  }
+}
+
+.clipResults {
   padding: 0;
   margin: 0;
   list-style: none;

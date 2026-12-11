@@ -1,8 +1,9 @@
 [package]
 name = "microduck-training"
-description = "MicroDuck Python training, task preparation, and artifact handling."
-# Owns the packaged Python runners and their execution protocol. Desktop supplies the
-# selected simulation body and projects progress, previews, and policy contracts into its UI.
+description = "Local MJLab training and policy export for MicroDuck, with DeepMimic motion imitation."
+# Owns the packaged Python runners and the task query, launch, and artifact interfaces.
+# microduck-body-runtime resolves the simulation body. Desktop owns recording selection,
+# run orchestration, native policy replay, and publication.
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"

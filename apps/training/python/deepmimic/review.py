@@ -47,8 +47,11 @@ class Reviews:
                 time.sleep(0.25)
             reason = "review timeout"
             if decision.is_file():
-                if json.loads(decision.read_bytes())["decision"] == "continue":
+                value = json.loads(decision.read_bytes()).get("decision")
+                if value == "continue":
                     return
+                if value != "stop":
+                    raise ValueError(f"invalid review decision in {decision}")
                 reason = "reviewer stopped the round"
             write_json(self.directory / "stopped.json", {**payload, "reason": reason})
             raise StopAtReview(reason)
@@ -76,8 +79,8 @@ def evaluate(review_file, executable, config, bundle, machine):
     })
     process = subprocess.run([executable, "--training-preview", config, request],
                              capture_output=True, encoding="utf-8", check=True)
-    preview = Path(json.loads(process.stdout)["directory"])
-    result = {**review, **compare(bundle, preview), "preview_directory": str(preview)}
+    preview = Path(json.loads(process.stdout)["logPath"])
+    result = {**review, **compare(bundle, preview), "preview_log": str(preview)}
     write_json(review_file.with_name(f"{review_file.stem}-score.json"), result)
     return result
 

@@ -4,12 +4,13 @@ use crate::{
     runtime::policy::{TRAINED_POLICIES, policy_directory},
     runtime::session::state::DesktopState,
     types::{
-        Checkpoint, PolicyEntry, PublicationTarget, RoundRecord, RoundSummary, ServoModelKey,
-        TrainingProgress, TrainingStartInput,
+        Checkpoint, PolicyEntry,
+        PublicationTarget, RoundRecord, RoundSummary, ServoModelKey, TrainingProgress,
+        TrainingStartInput,
     },
 };
 use microduck_training::{
-    deepmimic::{MotionManifest, valid_id},
+    deepmimic::valid_id,
     progress::training_runs_root,
 };
 use serde::Serialize;
@@ -101,13 +102,20 @@ pub(crate) fn checkpoint(
         .join(&info.file)
         .canonicalize()
         .map_err(|e| e.to_string())?;
-    if !file.starts_with(&root)
-        || format!(
-            "{:x}",
-            Sha256::digest(fs::read(&file).map_err(|e| e.to_string())?)
-        ) != info.sha256
-    {
-        return Err("Checkpoint 路径或摘要无效".into());
+    if !file.starts_with(&root) || !file.is_file() {
+        return Err("Checkpoint 文件路径无效".into());
+    }
+    Ok((file, info, snapshot))
+}
+
+pub(super) fn verified_checkpoint(
+    directory: &Path,
+    id: &str,
+) -> Result<(PathBuf, Checkpoint, PathBuf), String> {
+    let (file, info, snapshot) = checkpoint(directory, id)?;
+    let actual_sha256 = format!("{:x}", Sha256::digest(fs::read(&file).map_err(|e| e.to_string())?));
+    if actual_sha256 != info.sha256 {
+        return Err("Checkpoint 摘要无效".into());
     }
     Ok((file, info, snapshot))
 }
@@ -310,6 +318,7 @@ pub(crate) fn allocate(
         .join(format!("round-{round:04}"));
     fs::create_dir_all(directory.parent().ok_or("实验目录无效")?).map_err(|e| e.to_string())?;
     fs::create_dir(&directory).map_err(|e| e.to_string())?;
+    write(&directory.join("request.json"), input)?;
     write(
         &directory.join("round.json"),
         &RoundRecord {
@@ -339,7 +348,15 @@ pub(crate) fn install_initialization(
         let path = result.join("initialization.json");
         write(
             &path,
-            &serde_json::json!({"mode":init.mode,"parent_directory":parent,"checkpoint_path":file,"checkpoint_sha256":info.sha256,"reset_normalization":init.reset_normalization}),
+            &serde_json::json!({
+                "mode": init.mode,
+                "parent_run_id": init.parent_run_id,
+                "checkpoint_id": info.id,
+                "parent_directory": parent,
+                "checkpoint_path": file,
+                "checkpoint_sha256": info.sha256,
+                "reset_normalization": init.reset_normalization,
+            }),
         )?;
         command.arg("--initialization").arg(path);
     }
@@ -352,11 +369,20 @@ fn publication_reference(
     progress: Option<&TrainingProgress>,
 ) -> super::policy_artifacts::PublicationReference {
     #[derive(serde::Deserialize)]
+    struct MotionSource {
+        recording_id: String,
+    }
+    #[derive(serde::Deserialize)]
     struct MotionReference {
-        bundle_manifest: MotionManifest,
+        name: String,
+        source: MotionSource,
+    }
+    #[derive(serde::Deserialize)]
+    struct MethodMetadata {
+        bundle_manifest: MotionReference,
     }
 
-    let motion = read::<MotionReference>(&directory.join("training-metadata.json"))
+    let motion = read::<MethodMetadata>(&directory.join("training-metadata.json"))
         .ok()
         .map(|reference| reference.bundle_manifest);
     let training_policy_name = if let Some(motion) = &motion {
@@ -395,7 +421,7 @@ pub(crate) fn publish(
     }
     let config = state.config_dir.as_deref();
     let directory = directory(config, run_id)?;
-    let (_, _, snapshot) = checkpoint(&directory, checkpoint_id)?;
+    let (_, _, snapshot) = verified_checkpoint(&directory, checkpoint_id)?;
     let progress = read::<TrainingProgress>(&directory.join("progress.json")).ok();
     let body = crate::runtime::machines::body_catalog::official()?;
     let selection = super::policy_artifacts::resolve(&snapshot, "candidate".into(), body)?;
@@ -486,5 +512,43 @@ mod tests {
         request.args[2] = "different-task".into();
         assert!(allocate(Some(&config), &mut request, "run-three").is_err());
         assert!(checkpoint(&first, "../outside").is_err());
+    }
+
+    #[test]
+    fn resume_can_select_a_checkpoint_with_a_stale_digest() {
+        let config = scratch().join("config");
+        let state = DesktopState::new(Some(config.clone()));
+        let mut request = input(&state);
+        let parent = allocate(Some(&config), &mut request, "run-parent").unwrap();
+        let snapshot = parent.join("checkpoints/update-001");
+        fs::create_dir_all(&snapshot).unwrap();
+        let file = parent.join("update-001.pt");
+        fs::write(&file, b"replacement checkpoint").unwrap();
+        let previous_sha256 = "a".repeat(64);
+        write(
+            &snapshot.join("checkpoint.json"),
+            &Checkpoint {
+                id: "update-001".into(),
+                file: "update-001.pt".into(),
+                sha256: previous_sha256.clone(),
+                iteration: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(list(Some(&config)).unwrap()[0].checkpoints.len(), 1);
+        assert!(verified_checkpoint(&parent, "update-001").is_err());
+        request.initialization = Some(crate::types::Initialization {
+            mode: crate::types::InitializationMode::Resume,
+            parent_run_id: "run-parent".into(),
+            checkpoint: "update-001".into(),
+            reset_normalization: false,
+        });
+        let child = allocate(Some(&config), &mut request, "run-child").unwrap();
+        let mut command = std::process::Command::new("uv");
+        install_initialization(Some(&config), &request, &child, &mut command).unwrap();
+        let emitted: serde_json::Value = read(&child.join("initialization.json")).unwrap();
+        assert_eq!(emitted["checkpoint_sha256"], previous_sha256);
+        let path = PathBuf::from(emitted["checkpoint_path"].as_str().unwrap());
+        assert_eq!(path, file.canonicalize().unwrap());
     }
 }

@@ -23,7 +23,7 @@ use crate::runtime::policy::manifest::{
 };
 use crate::runtime::policy::publication_directories;
 use crate::runtime::session::execution::PreviewPolicySelection;
-use crate::types::{ModelKindKey, PolicyEntry, PublicationTarget, ServoModelKey};
+use crate::types::{ModelKindKey, PolicyCommand, PolicyEntry, PublicationTarget, ServoModelKey};
 
 use microduck_training::{
     artifacts::{ID_PREFIX, digest_is_valid, read_artifact},
@@ -47,6 +47,7 @@ impl TrainingPolicy {
     pub(crate) fn requires_backlash(&self) -> bool {
         matches!(&self.origin, PolicyOrigin::Rl { robot_xml, .. } if robot_xml == BACKLASH_ROBOT)
     }
+
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -585,11 +586,11 @@ fn write_publication(
 }
 
 pub(crate) fn resolve(
-    run: &Path,
+    snapshot: &Path,
     id: String,
     body: &BodyProfile,
 ) -> Result<PreviewPolicySelection, String> {
-    let (manifest, path) = read_artifact::<TensorSpec, ManifestContract>(run)?;
+    let (manifest, path) = read_artifact::<TensorSpec, ManifestContract>(snapshot)?;
     let (mut descriptor, home, metadata, source, origin) = match manifest.contract {
         ManifestContract::Rl(contract) => {
             let descriptor = contract.descriptor(body)?;
@@ -677,9 +678,22 @@ fn resolve_selection(
         legs_lowpass: descriptor.legs_lowpass,
         ..PolicyConfig::default()
     };
+    let command = training
+        .spec
+        .metadata
+        .get("microduck_default_twist")
+        .map(|value| {
+            let twist = serde_json::from_str(value)
+                .map_err(|error| format!("训练 ONNX 默认速度指令无效：{error}"))?;
+            Ok::<_, String>(PolicyCommand {
+                default_twist: Some(twist),
+                ..PolicyCommand::default()
+            })
+        })
+        .transpose()?;
     Ok(PreviewPolicySelection {
         path,
-        command: None,
+        command,
         descriptor,
         config,
         episodic: false,
@@ -885,6 +899,7 @@ impl RlContract {
         }
         let backlash = self.robot_xml == BACKLASH_ROBOT;
         for (term, (name, mut func, mut delay)) in terms.iter().zip(WALK_TERMS) {
+            let cfg = &term["configuration"];
             if backlash {
                 match name {
                     "base_ang_vel" => {
@@ -900,7 +915,6 @@ impl RlContract {
                     _ => {}
                 }
             }
-            let cfg = &term["configuration"];
             if term["name"] != name
                 || cfg["func"] != func
                 || cfg["history_length"].as_u64() != Some(0)

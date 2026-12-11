@@ -14,8 +14,8 @@ const bundle = {
   frames: 352,
   duration_s: 7.02,
   control_s: 0.02,
-  playback: "finite",
-} satisfies Awaited<ReturnType<typeof commands.deepmimicBundles>>[number];
+  model_kind: "xl330",
+} satisfies Awaited<ReturnType<typeof commands.recordingClips>>[number];
 
 function field(wrapper: VueWrapper, label: string) {
   const row = wrapper.findAll("label").find((candidate) => candidate.find("span").text() === label);
@@ -56,9 +56,24 @@ describe("DeepMimic training requests", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("uses the current XL330 and sends one structured request with the first experiment defaults", async () => {
-    vi.spyOn(commands, "deepmimicBundles").mockResolvedValue([
+    vi.spyOn(commands, "recordingClips").mockResolvedValue([
       bundle,
       { ...bundle, id: "other", body_id: "other" },
+    ]);
+    vi.spyOn(commands, "recordingList").mockResolvedValue([
+      {
+        id: "raw-recording",
+        name: "Raw recording",
+        appSessionId: "session",
+        duckId: "duck",
+        path: "",
+        startedAtMs: 1,
+        endedAtMs: 2,
+        state: "finished",
+        frames: 12,
+        droppedFrames: 0,
+        error: null,
+      },
     ]);
     vi.spyOn(commands, "trainingStatus").mockResolvedValue(null);
     const { wrapper, host, store } = await open();
@@ -66,13 +81,16 @@ describe("DeepMimic training requests", () => {
     await field(wrapper, "任务").setValue("Microduck-DeepMimic-Velstand-Flat-v1");
     await flushPromises();
     expect(wrapper.get('[aria-label="本地训练"] h2').text()).toBe("XL330");
-    expect(field(wrapper, "并行环境数").element).toHaveProperty("value", "64");
-    expect(field(wrapper, "迭代数").element).toHaveProperty("value", "50");
-    expect(field(wrapper, "随机种子").element).toHaveProperty("value", "0");
-    expect(field(wrapper, "奖励来源").findAll("option")).toHaveLength(2);
-    const experimentId = wrapper.get<HTMLInputElement>('input[placeholder^="deepmimic-velstand-"]')
-      .element.value;
-    expect(experimentId).toMatch(/^deepmimic-velstand-[a-f0-9]{7}$/);
+    expect(field(wrapper, "并行环境数").attributes("placeholder")).toBe("6912");
+    expect(field(wrapper, "迭代数").attributes("placeholder")).toBe("100");
+    expect(field(wrapper, "随机种子").attributes("placeholder")).toBe("0");
+    const source = field(wrapper, "奖励来源");
+    expect(source.findAll("option")).toHaveLength(4);
+    await source.setValue("recording:raw-recording");
+    const experimentId = wrapper.get<HTMLInputElement>(
+      'input[placeholder^="deepmimic-raw-recording-"]',
+    ).element.value;
+    expect(experimentId).toMatch(/^deepmimic-raw-recording-[a-f0-9]{7}$/);
     let reject!: (reason: Error) => void;
     const start = vi.spyOn(commands, "trainingStart").mockReturnValue(
       new Promise((_, fail) => {
@@ -89,7 +107,14 @@ describe("DeepMimic training requests", () => {
         policyId: null,
         virtualMachineId: "official-xl330",
         experimentId,
-        deepmimic: { bundleId: "bundle-a", numEnvs: 64, iterations: 50, seed: 0, baseline: false },
+        deepmimic: {
+          clipId: null,
+          recordingId: "raw-recording",
+          numEnvs: null,
+          iterations: null,
+          seed: null,
+          baseline: false,
+        },
       }),
     );
     reject(new Error("reference history unavailable"));
@@ -102,7 +127,7 @@ describe("DeepMimic training requests", () => {
 
   it("blocks invalid numeric values and incompatible machines, and recovers bundle listing errors", async () => {
     const list = vi
-      .spyOn(commands, "deepmimicBundles")
+      .spyOn(commands, "recordingClips")
       .mockRejectedValue(new Error("cannot read bundles"));
     vi.spyOn(commands, "trainingStatus").mockResolvedValue(null);
     const start = vi.spyOn(commands, "trainingStart");
@@ -112,13 +137,13 @@ describe("DeepMimic training requests", () => {
     expect(wrapper.text()).toContain("cannot read bundles");
     expect(buttonByText(wrapper, "开始训练").attributes("disabled")).toBeDefined();
     list.mockResolvedValue([bundle]);
-    await buttonByText(wrapper, "刷新动作包").trigger("click");
+    await buttonByText(wrapper, "刷新").trigger("click");
     await flushPromises();
     await field(wrapper, "奖励来源").setValue(bundle.id);
     await field(wrapper, "迭代数").setValue("0");
     await buttonByText(wrapper, "开始训练").trigger("click");
     expect(start).not.toHaveBeenCalled();
-    expect(wrapper.text()).toContain("环境数和迭代数须为正整数");
+    expect(wrapper.text()).toContain("迭代数超出任务允许的整数范围");
     const current = store.state.virtualMachines[0];
     store.state.selectedVirtualMachine = current.id;
     await flushPromises();
@@ -135,8 +160,6 @@ describe("DeepMimic training requests", () => {
     const source = {
       trainingMethod: "deepmimic",
       bundleId: bundle.id,
-      bundleManifestSha256: "a".repeat(64),
-      clipSha256: "b".repeat(64),
       sourceRecordingId: bundle.recording_id,
       seed: 7,
       numEnvs: 4,
@@ -184,7 +207,7 @@ describe("DeepMimic training requests", () => {
       },
     ]);
     vi.spyOn(commands, "trainingStatus").mockResolvedValue(saved);
-    vi.spyOn(commands, "deepmimicBundles").mockResolvedValue([bundle]);
+    vi.spyOn(commands, "recordingClips").mockResolvedValue([bundle]);
     const { wrapper, host } = await open();
     expect(field(wrapper, "任务").element).toHaveProperty(
       "value",
@@ -200,7 +223,7 @@ describe("DeepMimic training requests", () => {
     expect(wrapper.text()).not.toContain(baselineId);
     await buttonByText(wrapper, "基线对照").trigger("click");
     const page = wrapper.get('section[aria-label="基线对照"]');
-    expect(page.text()).toContain("当前动作");
+    expect(page.text()).toContain("奖励来源");
     expect(page.text()).toContain(bundle.name);
     const history = field(wrapper, "训练历史");
     expect(history.text()).toContain(baselineId);
@@ -233,7 +256,14 @@ describe("DeepMimic training requests", () => {
         recipe: "ppo-baseline",
         experimentId: expect.stringMatching(/^ppo-baseline-velstand-[a-f0-9]{7}$/),
         initialization: null,
-        deepmimic: { bundleId: bundle.id, baseline: true, numEnvs: 4, iterations: 3, seed: 7 },
+        deepmimic: {
+          clipId: bundle.id,
+          recordingId: null,
+          baseline: true,
+          numEnvs: 4,
+          iterations: 3,
+          seed: 7,
+        },
       }),
     );
     expect(page.text()).not.toContain("开始训练");
@@ -243,15 +273,13 @@ describe("DeepMimic training requests", () => {
     host.remove();
   });
 
-  it("uses the selected historical round's DeepMimic settings when continuing", async () => {
+  it("prefills the historical DeepMimic settings and permits a new reference while resuming", async () => {
     const saved = { ...(await progress()), phase: "finished" as const };
     const replacement = { ...bundle, id: "bundle-b", name: "Walking reference" };
     saved.metadata.servoProfile = "xl330";
     saved.metadata.deepmimic = {
       trainingMethod: "deepmimic",
       bundleId: bundle.id,
-      bundleManifestSha256: "a".repeat(64),
-      clipSha256: "b".repeat(64),
       sourceRecordingId: bundle.recording_id,
       seed: 7,
       numEnvs: 4,
@@ -259,7 +287,7 @@ describe("DeepMimic training requests", () => {
       metadataFile: "training-metadata.json",
     };
     vi.spyOn(commands, "trainingStatus").mockResolvedValue(null);
-    vi.spyOn(commands, "deepmimicBundles").mockResolvedValue([bundle, replacement]);
+    vi.spyOn(commands, "recordingClips").mockResolvedValue([bundle, replacement]);
     vi.spyOn(commands, "trainingRounds").mockResolvedValue([
       {
         record: {
@@ -278,9 +306,9 @@ describe("DeepMimic training requests", () => {
     await flushPromises();
     const mode = field(wrapper, "训练规则");
     const source = field(wrapper, "奖励来源");
-    expect(mode.get('option[value="resume"]').text()).toBe(`继续训练（${bundle.name}）`);
+    expect(mode.get('option[value="resume"]').text()).toBe("继续训练（恢复完整训练状态）");
     expect(source.element).toHaveProperty("value", bundle.id);
-    expect(source.attributes("disabled")).toBeDefined();
+    expect(source.attributes("disabled")).toBeUndefined();
     const start = vi.spyOn(commands, "trainingStart").mockRejectedValue(new Error("test stop"));
     await buttonByText(wrapper, "开始训练").trigger("click");
     expect(start).toHaveBeenCalledWith(
@@ -290,12 +318,30 @@ describe("DeepMimic training requests", () => {
           parentRunId: saved.runId,
           checkpoint: "model_3",
         }),
-        deepmimic: { bundleId: bundle.id, numEnvs: 4, iterations: 3, seed: 7, baseline: false },
+        deepmimic: {
+          clipId: bundle.id,
+          recordingId: null,
+          numEnvs: 4,
+          iterations: 3,
+          seed: 7,
+          baseline: false,
+        },
+      }),
+    );
+    await flushPromises();
+    await source.setValue(replacement.id);
+    await buttonByText(wrapper, "开始训练").trigger("click");
+    expect(start).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        initialization: expect.objectContaining({ mode: "resume", parentRunId: saved.runId }),
+        deepmimic: expect.objectContaining({ clipId: replacement.id }),
       }),
     );
     await flushPromises();
     await mode.setValue("adapt");
-    expect(mode.get('option[value="adapt"]').text()).toBe("继续训练（切换奖励来源）");
+    expect(mode.get('option[value="adapt"]').text()).toBe(
+      "适配（继承 actor，重置 critic 和优化器）",
+    );
     expect(source.attributes("disabled")).toBeUndefined();
     await source.setValue(replacement.id);
     await source.setValue("");
@@ -304,7 +350,7 @@ describe("DeepMimic training requests", () => {
     expect(start).toHaveBeenLastCalledWith(
       expect.objectContaining({
         initialization: expect.objectContaining({ mode: "adapt", parentRunId: saved.runId }),
-        deepmimic: expect.objectContaining({ bundleId: replacement.id }),
+        deepmimic: expect.objectContaining({ clipId: replacement.id }),
       }),
     );
     await flushPromises();
@@ -315,7 +361,7 @@ describe("DeepMimic training requests", () => {
   it("ignores an older bundle response after refreshing or disposing the page", async () => {
     let resolve!: (value: (typeof bundle)[]) => void;
     vi.spyOn(commands, "trainingStatus").mockResolvedValue(null);
-    vi.spyOn(commands, "deepmimicBundles")
+    vi.spyOn(commands, "recordingClips")
       .mockReturnValueOnce(
         new Promise((done) => {
           resolve = done;

@@ -4,7 +4,8 @@ import * as commands from "../../generated/types";
 import { MemoryBackend } from "../bridge/memory";
 import { TestBackend } from "../bridge/test-backend";
 import { memoryServoCatalog } from "../fixtures/servoCatalog.fixture";
-import { buttonByText, mountApp, setupAppTests } from "./app-harness";
+import { taskConfiguration } from "../fixtures/taskConfiguration.fixture";
+import { buttonByText, mountApp, setupAppTests, viewerSetSimulationFrame } from "./app-harness";
 
 const round = {
   record: {
@@ -28,8 +29,8 @@ const reward = {
   frames: 352,
   duration_s: 7.02,
   control_s: 0.02,
-  playback: "finite",
-} satisfies Awaited<ReturnType<typeof commands.deepmimicBundles>>[number];
+  model_kind: "xl330",
+} satisfies Awaited<ReturnType<typeof commands.recordingClips>>[number];
 
 function field(wrapper: VueWrapper, text: string) {
   const label = wrapper.findAll("label").find((item) => item.find("span").text() === text);
@@ -51,8 +52,6 @@ async function savedProgress() {
   progress.metadata.deepmimic = {
     trainingMethod: "deepmimic",
     bundleId: reward.id,
-    bundleManifestSha256: "b".repeat(64),
-    clipSha256: "c".repeat(64),
     sourceRecordingId: reward.recording_id,
     seed: 0,
     numEnvs: 64,
@@ -63,7 +62,7 @@ async function savedProgress() {
 }
 
 async function openTraining() {
-  vi.spyOn(commands, "deepmimicBundles").mockResolvedValue([reward]);
+  vi.spyOn(commands, "recordingClips").mockResolvedValue([reward]);
   const app = await mountApp(new TestBackend(memoryServoCatalog));
   app.store.state.virtualMachines.push({
     ...app.store.state.virtualMachines[0],
@@ -182,7 +181,7 @@ describe("training rounds and explicit publication", () => {
     host.remove();
   });
 
-  it("opens a separate publication page only for a finished round", async () => {
+  it("previews, temporarily adds and publishes checkpoints while training is active", async () => {
     const progress = await savedProgress();
     vi.spyOn(commands, "trainingRounds").mockResolvedValue([
       {
@@ -239,10 +238,15 @@ describe("training rounds and explicit publication", () => {
       command: null,
     } satisfies Awaited<ReturnType<typeof commands.trainingPublish>>;
     const publish = vi.spyOn(commands, "trainingPublish").mockResolvedValue(publishedPolicy);
+    const add = vi.spyOn(commands, "trainingAddTemporaryOnnx").mockResolvedValue({
+      ...publishedPolicy,
+      id: "temporary:active",
+      kind: "temporary",
+    });
     const scene = await new MemoryBackend(memoryServoCatalog).officialSceneModel();
     const preview = vi.spyOn(commands, "trainingPreview").mockResolvedValue({
       report: {
-        directory: "trainings/previews/example",
+        logPath: "logs/preview-example.jsonl",
         runId: round.record.runId,
         checkpointId: round.checkpoints[0].id,
         policySha256: "a".repeat(64),
@@ -270,7 +274,7 @@ describe("training rounds and explicit publication", () => {
     await flushPromises();
     expect(publish).not.toHaveBeenCalled();
     expect(field(wrapper, "训练历史").text()).not.toContain("ppo-baseline-velstand-1234567");
-    expect(buttonByText(wrapper, "策略发布").attributes("disabled")).toBeDefined();
+    expect(buttonByText(wrapper, "策略发布").attributes("disabled")).toBeUndefined();
     expect(field(wrapper, "历史轮次（继承或发布）").attributes("disabled")).toBeUndefined();
     await field(wrapper, "历史轮次（继承或发布）").setValue(round.record.runId);
     await buttonByText(wrapper, "策略发布").trigger("click");
@@ -281,7 +285,7 @@ describe("training rounds and explicit publication", () => {
         .get("header")
         .findAll("button")
         .map((button) => button.text()),
-    ).toEqual(["预览", "发布", "打开记录", "返回训练"]);
+    ).toEqual(["预览", "临时添加到 ONNX", "发布", "打开记录", "刷新训练结果", "返回训练"]);
     expect(page.text()).not.toContain("示例训练已完成");
     expect(page.text()).not.toContain("结果目录");
     expect(page.text()).not.toContain("开始训练");
@@ -313,8 +317,26 @@ describe("training rounds and explicit publication", () => {
     expect(page.text()).toContain("step 2");
     expect(page.text()).not.toContain("直立占比");
     expect(buttonByText(wrapper, "预览").attributes("disabled")).toBeUndefined();
+    await buttonByText(wrapper, "预览").trigger("click");
+    await flushPromises();
+    expect(preview).toHaveBeenLastCalledWith({
+      runId: "run-active",
+      checkpointId: "model_10",
+      virtualMachineId: "test-xl330",
+    });
+    await buttonByText(wrapper, "临时添加到 ONNX").trigger("click");
+    await flushPromises();
+    expect(add).toHaveBeenCalledWith({
+      runId: "run-active",
+      checkpointId: "model_10",
+      virtualMachineId: "test-xl330",
+    });
     await field(wrapper, "策略名称").setValue("unfinished");
-    expect(buttonByText(wrapper, "发布").attributes("disabled")).toBeDefined();
+    expect(buttonByText(wrapper, "发布").attributes("disabled")).toBeUndefined();
+    await buttonByText(wrapper, "发布").trigger("click");
+    await flushPromises();
+    expect(publish).toHaveBeenCalledWith("run-active", "model_10", "unfinished", null);
+    publish.mockClear();
     await field(wrapper, "训练历史").setValue("other");
     expect(page.text()).toContain("step 25");
     await buttonByText(wrapper, "打开记录").trigger("click");

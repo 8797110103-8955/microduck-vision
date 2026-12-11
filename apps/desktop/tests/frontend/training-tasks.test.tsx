@@ -87,7 +87,7 @@ describe("registered training tasks", () => {
     ).toBeDefined();
     const form = scroll.text();
     expect(form).toContain("开始训练");
-    expect(form.indexOf("任务配置")).toBeGreaterThan(form.indexOf("开始训练"));
+    expect(form).not.toContain("任务配置");
     wrapper.unmount();
     host.remove();
   });

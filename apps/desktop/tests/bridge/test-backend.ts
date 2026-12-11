@@ -209,6 +209,7 @@ export class TestBackend {
     switch (command) {
       case "training_rounds":
       case "training_publication_targets":
+      case "recording_clips":
         return [];
       case "training_tasks":
         return ["Mjlab-Velocity-Flat-MicroDuck", "Microduck-DeepMimic-Velstand-Flat-v1"];

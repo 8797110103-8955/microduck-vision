@@ -7,6 +7,7 @@ use crate::platform::logging::append_control_event;
 #[cfg(test)]
 use crate::platform::logging::log_joint_range_states;
 use crate::runtime::policy::catalog as policy;
+use crate::runtime::policy::temporary;
 use crate::runtime::session::contract::{register_prepared_simulation, simulation_contract};
 use crate::runtime::session::execution::{PolicyCache, PolicyExecution};
 use crate::runtime::session::loop_service as control;
@@ -161,23 +162,42 @@ pub(crate) fn select_policy(
     policy_id: String,
     input: PreviewInput,
 ) -> Result<FrontendLoopStatus, String> {
-    let training = if policy::is_training_policy(&policy_id) {
-        Some(policy::selected_training_policy(
-            state.config_dir.as_deref(),
-            &policy_id,
-        )?)
+    let (training, temporary_machine) = if temporary::is_temporary(&policy_id) {
+        let selected = state
+            .temporary_policies
+            .lock()
+            .map_err(|error| error.to_string())?
+            .selected(&policy_id)?;
+        (Some(selected.model), Some(selected.machine_id))
+    } else if policy::is_training_policy(&policy_id) {
+        (
+            Some(policy::selected_training_policy(
+                state.config_dir.as_deref(),
+                &policy_id,
+            )?),
+            None,
+        )
     } else {
         policy::list(state.config_dir.as_deref())?
             .into_iter()
             .find(|entry| entry.id == policy_id && entry.cached && entry.selected)
             .ok_or_else(|| "selected ONNX policy is not downloaded".to_owned())?;
-        None
+        (None, None)
     };
     let mut guard = state.runtime_loop.lock().map_err(|e| e.to_string())?;
-    let preview = guard
-        .as_mut()
-        .ok_or_else(|| "preview loop is closed".to_owned())?
-        .policy_execution_mut()?;
+    let runtime = guard.as_mut().ok_or("preview loop is closed")?;
+    if temporary_machine.is_some() {
+        if !runtime.is_simulation() {
+            return Err("临时 ONNX 仅支持模拟机".into());
+        }
+        if runtime.read_source().is_some() {
+            return Err("请先关闭真机同步，再使用临时 ONNX".into());
+        }
+    }
+    let preview = runtime.policy_execution_mut()?;
+    if temporary_machine.is_some_and(|id| id != preview.virtual_machine_id()) {
+        return Err("请切换到添加临时 ONNX 时使用的模拟机".into());
+    }
     if let Some(training) = training {
         preview.select_training_policy(training)?;
     } else {
@@ -186,17 +206,14 @@ pub(crate) fn select_policy(
     // Policy and its command become visible to the clock together. No tick may
     // run the new network with the previous policy's input (or the startup zero).
     preview.set_input(input);
-    guard
-        .as_mut()
-        .ok_or("runtime is closed")?
-        .set_controller_source()?;
+    runtime.set_controller_source()?;
     state
         .config_revision
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     state
         .execution_generation
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    let status = guard.as_ref().ok_or("runtime is closed")?.snapshot();
+    let status = runtime.snapshot();
     state.emit_joint_range_states(&status.joint_range_states);
     Ok(with_runtime_generation(state, status))
 }
@@ -281,6 +298,123 @@ pub(crate) fn with_runtime_generation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a local training checkpoint and its preview request"]
+    fn temporary_onnx_uses_the_native_runtime_and_expires_with_the_session() {
+        use crate::runtime::policy::temporary;
+        use crate::types::{LoopPhase, RuntimeCommand, TemporaryOnnxInput, TrainingPreviewInput};
+
+        let config = std::path::PathBuf::from(std::env::var_os("MICRODUCK_TEMP_ONNX_TEST_CONFIG").unwrap());
+        let state = DesktopState::new(Some(config.clone()));
+        let sample = std::env::var_os("MICRODUCK_TEMP_ONNX_TEST_REQUEST").unwrap();
+        let request: TrainingPreviewInput =
+            serde_json::from_slice(&std::fs::read(sample).unwrap()).unwrap();
+        let machine_id = request.virtual_machine_id.clone();
+        let machine = crate::runtime::machines::machine_resolution::virtual_machine(&state, &machine_id)
+            .unwrap();
+        let candidate = crate::training::preview::run(Some(&config), &machine, &request).unwrap();
+        let official = temporary::select(&state, "velstand").unwrap();
+        let selected_file = crate::runtime::policy::policy_directory(
+            Some(&config), crate::runtime::policy::OFFICIAL_POLICIES,
+        ).join(".selected");
+        let before = std::fs::read(&selected_file).ok();
+        let checkpoint = TemporaryOnnxInput {
+            run_id: request.run_id,
+            checkpoint_id: request.checkpoint_id.clone(),
+            virtual_machine_id: machine_id.clone(),
+        };
+        let entry = temporary::add(&state, checkpoint.clone()).unwrap();
+        let default_twist = entry.command.as_ref().and_then(|command| command.default_twist);
+        assert_eq!(
+            candidate.report.command.twist,
+            default_twist.unwrap_or([0.15, 0.0, 0.0]),
+        );
+        if default_twist.is_some() {
+            assert_eq!(entry.slot.as_deref(), Some("walk"));
+        }
+        assert_eq!(entry.id, temporary::add(&state, checkpoint).unwrap().id);
+        assert_eq!(std::fs::read(&selected_file).ok(), before);
+        assert_eq!(temporary::list(&state, false).unwrap().iter()
+            .filter(|item| item.id == entry.id && item.selected).count(), 1);
+
+        let assert_state = |actual: &LoopStatus, expected: &LoopStatus| {
+            assert_eq!(actual.runtime_generation, expected.runtime_generation);
+            assert_eq!(actual.tick, expected.tick);
+            assert_eq!(actual.world.position, expected.world.position);
+            assert_eq!(actual.world.yaw, expected.world.yaw);
+            assert_eq!(actual.world.distance_m, expected.world.distance_m);
+            assert_eq!(actual.positions, expected.positions);
+            assert_eq!(actual.targets, expected.targets);
+            assert_eq!(
+                serde_json::to_value(&actual.simulation).unwrap(),
+                serde_json::to_value(&expected.simulation).unwrap(),
+            );
+        };
+        let base = open(&state, machine_id.clone()).unwrap();
+        let input = PreviewInput {
+            twist: [0.15, 0.0, 0.0], head: [0.0; 4], body: [0.0; 3], target_distance_m: None,
+        };
+        let select_policy = |status: &LoopStatus, sequence, policy_id: &str, input| {
+            temporary::select(&state, policy_id).unwrap();
+            control::command(
+                &state,
+                status.runtime_generation,
+                status.execution_generation,
+                sequence,
+                RuntimeCommand::Policy { policy_id: policy_id.to_owned(), input },
+            ).unwrap()
+        };
+        select_policy(&base, 1, &official.id, input);
+        {
+            let mut guard = state.runtime_loop.lock().unwrap();
+            let runtime = guard.as_mut().unwrap();
+            for _ in 0..25 {
+                runtime.clock_tick(Some(&config)).unwrap();
+            }
+        }
+        let walking = control::status(&state).unwrap().unwrap();
+        let previous_step = walking.simulation.as_ref().unwrap().physics_step;
+        assert!(previous_step > 0 && walking.world.distance_m > 0.0);
+        let temporary_input = PreviewInput { twist: default_twist.unwrap_or(input.twist), ..input };
+        let continued = select_policy(&walking, 2, &entry.id, temporary_input);
+        assert_state(&continued, &walking);
+        {
+            let mut guard = state.runtime_loop.lock().unwrap();
+            let runtime = guard.as_mut().unwrap();
+            let status = runtime.clock_tick(Some(&config)).unwrap();
+            assert!(matches!(status.phase, LoopPhase::Driving));
+            assert_eq!(status.simulation.unwrap().physics_step, previous_step + 4);
+            let trace = runtime.policy_trace().unwrap();
+            assert_eq!(trace.observation.len(), 61);
+            assert_eq!(trace.action.len(), 14);
+            assert_eq!(trace.observation[48..51], temporary_input.twist.map(|value| value as f32));
+            let metadata = runtime.recording_metadata();
+            assert_eq!(metadata["policy_sha256"], candidate.report.policy_sha256);
+            assert_eq!(metadata["training_policy_source"]["checkpoint_id"], request.checkpoint_id);
+        }
+        let current = control::status(&state).unwrap().unwrap();
+        control::command(&state, current.runtime_generation, current.execution_generation, 3,
+            RuntimeCommand::Input { input: PreviewInput { twist: [0.0; 3], ..input } }).unwrap();
+        {
+            let mut guard = state.runtime_loop.lock().unwrap();
+            let runtime = guard.as_mut().unwrap();
+            runtime.clock_tick(Some(&config)).unwrap();
+            assert_eq!(runtime.policy_trace().unwrap().observation[48..51], [0.0; 3]);
+        }
+        let current = control::status(&state).unwrap().unwrap();
+        let resumed = select_policy(&current, 4, &official.id, input);
+        assert_state(&resumed, &current);
+        temporary::select(&state, &entry.id).unwrap();
+        let recording = control::start_recording(&state, machine_id, entry.id.clone(), input).unwrap();
+        assert!(recording.recording);
+        assert_eq!(recording.simulation.unwrap().physics_step, 0);
+        control::stop_recording(&state, recording.runtime_generation).unwrap();
+        drop(state);
+        let restarted = DesktopState::new(Some(config));
+        assert!(restarted.temporary_policies.lock().unwrap().selected(&entry.id).is_err());
+        assert_eq!(std::fs::read(selected_file).ok(), before);
+    }
 
     #[test]
     fn desktop_opens_each_simulation_model_from_its_saved_selection() {

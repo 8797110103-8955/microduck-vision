@@ -504,6 +504,11 @@ impl PolicyExecution {
             .is_some_and(|policy| policy.training.is_some())
     }
 
+    pub(crate) fn has_temporary_policy(&self) -> bool {
+        self.active_policy.as_ref().is_some_and(|policy|
+            crate::runtime::policy::temporary::is_temporary(&policy.descriptor.id))
+    }
+
     pub(crate) fn set_input(&mut self, input: PreviewInput) {
         if input.target_distance_m != self.input.target_distance_m
             || (self.input.twist == [0.0; 3] && input.twist != [0.0; 3])

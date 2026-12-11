@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 pub(crate) mod catalog;
 pub(crate) mod inference;
 pub(crate) mod manifest;
+pub(crate) mod temporary;
 
 pub(crate) const OFFICIAL_POLICIES: &str = "policies/official";
 pub(crate) const TRAINED_POLICIES: &str = "policies/trained";

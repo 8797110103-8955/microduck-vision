@@ -1,6 +1,39 @@
 //! Read-only descriptions of configurations supplied by the Python task registry.
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum ParameterKind {
+    Integer,
+    Number,
+    Text,
+    Path,
+    Boolean,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(untagged)]
+pub enum ParameterDefault {
+    Unsigned(u32),
+    Number(f64),
+    Text(String),
+    Boolean(bool),
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskParameter {
+    pub key: String,
+    pub kind: ParameterKind,
+    pub flag: Option<String>,
+    pub default_value: Option<ParameterDefault>,
+    pub default_source: String,
+    pub minimum: Option<f64>,
+    pub maximum: Option<f64>,
+    pub choices: Vec<String>,
+    pub help: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskEnvironmentConfiguration {
     pub num_envs: u32,
@@ -20,4 +53,23 @@ pub struct TaskConfiguration {
     pub training: TaskEnvironmentConfiguration,
     pub play: TaskEnvironmentConfiguration,
     pub rl_json: String,
+    pub parameters: Vec<TaskParameter>,
+}
+
+impl TaskConfiguration {
+    pub fn unsigned_default(&self, key: &str) -> Result<u32, String> {
+        self.parameters
+            .iter()
+            .find(|field| field.key == key)
+            .and_then(|field| match field.default_value {
+                Some(ParameterDefault::Unsigned(value)) => Some(value),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                format!(
+                    "Python task {} has no integer default for {key}",
+                    self.task_id
+                )
+            })
+    }
 }

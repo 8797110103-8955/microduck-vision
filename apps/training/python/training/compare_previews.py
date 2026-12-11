@@ -5,9 +5,12 @@ import json
 import math
 from pathlib import Path
 
+from .preview_log import read_preview_log
+
 
 def load_report(path):
-    path = path / "report.json" if path.is_dir() else path
+    if path.suffix == ".jsonl":
+        return read_preview_log(path).records["report"]
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -40,8 +43,8 @@ def compare(before, after):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("before", type=Path, help="preview directory or report.json")
-    parser.add_argument("after", type=Path, help="preview directory or report.json")
+    parser.add_argument("before", type=Path, help="preview JSONL log or CLI report JSON")
+    parser.add_argument("after", type=Path, help="preview JSONL log or CLI report JSON")
     args = parser.parse_args()
     try:
         result = compare(load_report(args.before), load_report(args.after))

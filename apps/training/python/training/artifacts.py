@@ -4,7 +4,7 @@ import hashlib
 import json
 
 
-def write_artifact(run_dir, profile, *, domain_randomization, model_path=None, destination=None):
+def write_artifact(run_dir, profile, *, domain_randomization, model_path=None, destination=None, onnx_metadata=None):
     import onnx
 
     models = [model_path] if model_path is not None else sorted((run_dir / "logs" / "rsl_rl").rglob("*.onnx"))
@@ -13,6 +13,8 @@ def write_artifact(run_dir, profile, *, domain_randomization, model_path=None, d
     path = models[0]
     output = run_dir if destination is None else destination
     model = onnx.load(path, load_external_data=False)
+    original_metadata = {item.key: item.value for item in model.metadata_props}
+    metadata = {**original_metadata, **(onnx_metadata or {})}
     backlash = profile.simulation["response"]["encoder_through_backlash"]
     velocity_delay = next(term["configuration"]["delay_max_lag"]
                           for term in profile.task["policy_layout"]["observations"] if term["name"] == "joint_vel")
@@ -21,7 +23,6 @@ def write_artifact(run_dir, profile, *, domain_randomization, model_path=None, d
 
         # The pinned velocity exporter includes passive backlash/wheel joints. The
         # desktop policy consumes the 14 motor/output encoder channels instead.
-        metadata = {item.key: item.value for item in model.metadata_props}
         names = metadata.get("joint_names", "").split(",")
         home = metadata.get("default_joint_pos", "").split(",")
         motors = profile.task["policy_layout"]["actions"][0]["joints"]
@@ -35,6 +36,7 @@ def write_artifact(run_dir, profile, *, domain_randomization, model_path=None, d
         metadata["microduck_encoder_through_backlash"] = "true"
         metadata["microduck_joint_velocity_delay_ticks"] = str(velocity_delay)
         metadata["microduck_robot_sha256"] = profile.task["robot_sha256"]
+    if metadata != original_metadata:
         onnx.helper.set_model_props(model, metadata)
         onnx.save(model, path)
 
@@ -68,7 +70,7 @@ def write_artifact(run_dir, profile, *, domain_randomization, model_path=None, d
         "policy_layout": profile.task["policy_layout"],
         "inputs": [tensor(value) for value in model.graph.input],
         "outputs": [tensor(value) for value in model.graph.output],
-        "onnx_metadata": {item.key: item.value for item in model.metadata_props},
+        "onnx_metadata": metadata,
         "control_s": profile.execution["periods"]["control_s"],
         "body": profile.execution["body"],
         "model_kind": profile.model_kind,

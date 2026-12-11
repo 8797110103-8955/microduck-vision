@@ -1,0 +1,48 @@
+"""Provide native recording operations and run paths to training adapters."""
+
+import json
+import subprocess
+from pathlib import Path
+
+
+class SourceContext:
+    def __init__(self, args, task):
+        self.root = (args.application_root or Path.cwd()).resolve()
+        self.run_dir = args.run_dir.resolve() if args.run_dir is not None else None
+        self.task = task
+        self.executable = args.native_executable
+        self.config = args.native_config
+        self.machine = args.native_machine
+
+    def resolve(self, path):
+        return (self.root / path).resolve()
+
+    def native(self, operation, **parameters):
+        if self.executable is None or self.config is None:
+            raise ValueError("Recording input requires the desktop native executable and config directory")
+        result = subprocess.run(
+            [self.executable, "--config-dir", self.config, "training-data"],
+            input=json.dumps({"operation": operation, **parameters}, allow_nan=False),
+            encoding="utf-8", capture_output=True,
+        )
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or f"Native recording operation failed ({result.returncode})")
+        return json.loads(result.stdout)
+
+    def recording_intervals(self, recording_id):
+        return self.native("intervals", recording_id=recording_id)
+
+    def export_interval(self, recording_id, interval_id, directory):
+        return self.native("export_interval", recording_id=recording_id,
+                           interval_id=interval_id, directory=str(directory))
+
+    @property
+    def can_replay(self):
+        return bool(self.executable and self.config and self.machine)
+
+    def replay(self, run_id, checkpoint, *, steps=None):
+        command = [self.executable, "--config-dir", self.config, "preview",
+                   "--machine", self.machine, "--run-id", run_id, "--checkpoint", checkpoint]
+        if steps is not None:
+            command += ["--steps", str(steps)]
+        return json.loads(subprocess.run(command, capture_output=True, encoding="utf-8", check=True).stdout)

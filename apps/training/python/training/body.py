@@ -239,7 +239,7 @@ class PendingTargets:
 
 
 
-class HistoryBacklashActuator(ResolvedBacklashActuator):
+class TargetHistoryActuator:
     @property
     def history_target_names(self):
         return tuple(self._target_names)
@@ -250,6 +250,16 @@ class HistoryBacklashActuator(ResolvedBacklashActuator):
         self.physics_pending = False
         self._physics_advance = False
         self._last_torque = None
+        self._applied_target_trace = None
+
+    def trace_applied_targets(self, env_count, substeps):
+        from collections import deque
+
+        self._applied_target_trace = deque(maxlen=substeps)
+        self._trace_env_count = env_count
+
+    def recent_applied_targets(self):
+        return torch.stack(tuple(self._applied_target_trace), dim=1)
 
     def reset(self, env_ids=None):
         super().reset(env_ids)
@@ -268,12 +278,13 @@ class HistoryBacklashActuator(ResolvedBacklashActuator):
             # step. That write must not advance other environments' lag queues.
             return cmd
         delayed = super().apply_delay(cmd)
-        if self._delay_buffer is None:
-            return delayed
-        # The normal pinned queue is still appended exactly once. Only rows that
-        # need pre-reset inputs use the seed; all other rows retain its output.
-        target = self.target_history.apply(delayed.position_target, self._delay_buffer.current_lags)
-        return replace(delayed, position_target=target)
+        if self._delay_buffer is not None:
+            # Only the rows that need pre-reset inputs use the seed.
+            target = self.target_history.apply(delayed.position_target, self._delay_buffer.current_lags)
+            delayed = replace(delayed, position_target=target)
+        if self._applied_target_trace is not None:
+            self._applied_target_trace.append(delayed.position_target[:self._trace_env_count].detach().clone())
+        return delayed
 
     def compute(self, cmd):
         if not self._physics_advance and self._last_torque is not None:
@@ -286,3 +297,17 @@ class HistoryBacklashActuator(ResolvedBacklashActuator):
 class HistoryBacklashCfg(ResolvedBacklashCfg):
     def build(self, entity, target_ids, target_names):
         return HistoryBacklashActuator(self, entity, target_ids, target_names)
+
+
+class HistoryBacklashActuator(TargetHistoryActuator, ResolvedBacklashActuator):
+    pass
+
+
+class HistoryBamActuator(TargetHistoryActuator, ResolvedBamActuator):
+    pass
+
+
+@dataclass(kw_only=True)
+class HistoryBamCfg(ResolvedBamCfg):
+    def build(self, entity, target_ids, target_names):
+        return HistoryBamActuator(self, entity, target_ids, target_names)

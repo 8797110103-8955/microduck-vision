@@ -11,6 +11,13 @@
 - During development, run `pnpm generate` when a Tauri IPC command is added, renamed, removed, or its arguments, return type, or shared Rust types change. Also run it when the generated types are missing after checkout. `pnpm release` runs it automatically.
 - In Vue, bind event resources to the current scope: register them in setup/composables and clean them with `onScopeDispose` directly or through VueUse; never register them during rendering or ref callbacks.
 
+# Training
+
+- Register each task and its MJLab defaults in the method's Python `task.py`, then add it to `training/tasks.py`. Declare options through `training/parameters.py` so the desktop and CLI use the same defaults and ranges.
+- Keep the shared order of configuration, parameter resolution, training and scoring in `training/pipeline.py`. A method's `run.py` validates options, binds its inputs and provides its scorer. Keep reward logic, references and acceptance criteria with the method.
+- Pass source IDs or script paths through the desktop and CLI. Keep recording queries and clip export in `training/sources.py` and its desktop backend.
+- Archive the resolved inputs, checkpoints and score evidence in the run directory. Verify task discovery and parameter defaults, then exercise `describe`, `run` and `score` through the common entry point with a small fixture.
+
 # Commit rules
 
 - Explain _why_; the diff already shows what changed.

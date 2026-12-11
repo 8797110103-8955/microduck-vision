@@ -1,5 +1,6 @@
 //! Launch the compiled Python bundle with per-job inputs and outputs.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -106,42 +107,19 @@ fn query_tasks(
     Ok(output.stdout)
 }
 
-/// Prepare a converter in the job's private directory using the same pinned
-/// project check and environment selection as normal RL training.
-pub fn deepmimic_conversion_command(
-    program: &str,
-    working_dir: &Path,
-    job_dir: &Path,
-    config_dir: Option<&Path>,
-    parameters: &Value,
-) -> Result<Command, String> {
-    let working_dir = std::path::absolute(working_dir).map_err(|error| error.to_string())?;
-    validate_training_project(&working_dir)?;
-    let job_dir = std::path::absolute(job_dir).map_err(|error| error.to_string())?;
-    let parameters_path = job_dir.join("conversion-parameters.json");
-    std::fs::write(
-        &parameters_path,
-        serde_json::to_vec(parameters).map_err(|e| e.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    let mut command = pinned_python(program, &working_dir, &environment_path(config_dir)?);
-    command
-        .args(["-m", "deepmimic.convert", "--source"])
-        .arg(&job_dir)
-        .arg("--parameters")
-        .arg(parameters_path)
-        .arg("--output")
-        .arg(job_dir.join("bundle"))
-        .current_dir(&job_dir);
-    Ok(command)
-}
-
 pub struct MjlabRun<'a> {
     program: &'a str,
     working_dir: &'a Path,
     result_dir: &'a Path,
     task: &'a str,
-    options: &'a [String],
+    options: Vec<OsString>,
+}
+
+pub fn task_arguments(task: &str, options: impl IntoIterator<Item = String>) -> Vec<String> {
+    ["run".into(), "train".into(), task.into()]
+        .into_iter()
+        .chain(options)
+        .collect()
 }
 
 impl<'a> MjlabRun<'a> {
@@ -163,8 +141,13 @@ impl<'a> MjlabRun<'a> {
             working_dir,
             result_dir,
             task,
-            options,
+            options: options.iter().map(OsString::from).collect(),
         })
+    }
+
+    pub fn option(&mut self, flag: &str, value: impl Into<OsString>) {
+        self.options.push(flag.into());
+        self.options.push(value.into());
     }
 
     pub fn task(&self) -> &str {
@@ -188,7 +171,9 @@ impl<'a> MjlabRun<'a> {
         let described = self
             .python_command("describe", environment)
             .args(["--joint-order", &joint_order])
-            .args(self.options)
+            .arg("--run-dir")
+            .arg(self.result_dir)
+            .args(&self.options)
             .current_dir(self.result_dir)
             .output()
             .map_err(|error| format!("读取 MJLab 任务描述失败：{error}"))?;
@@ -249,7 +234,7 @@ impl<'a> MjlabRun<'a> {
             .arg(self.result_dir.join("simulation-profile.json"))
             .arg("--run-dir")
             .arg(self.result_dir)
-            .args(self.options)
+            .args(&self.options)
             .current_dir(self.result_dir);
         Ok(command)
     }

@@ -2,21 +2,20 @@
 
 use crate::runtime::session::state::DesktopState;
 use crate::types::{
-    DeepMimicBundleSummary, DeepMimicConversionJob, DeepMimicConversionRequest,
-    DeepMimicScanReport, PreviewInput, RecordingComparison, RecordingExport, RecordingInfo,
-    RecordingPreviewFrame, RecordingWindow,
+    PreviewInput, RecordingClip, RecordingClipPreview, RecordingClipRequest, RecordingClipScan,
+    RecordingComparison, RecordingExport, RecordingInfo, RecordingPreviewFrame, RecordingWindow,
 };
 use tauri::State;
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn deepmimic_intervals(
+pub(crate) async fn recording_clip_intervals(
     state: State<'_, DesktopState>,
     recording_id: String,
-) -> Result<DeepMimicScanReport, String> {
+) -> Result<RecordingClipScan, String> {
     let config = state.config_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::runtime::recordings::deepmimic::scan(config.as_deref(), &recording_id)
+        crate::runtime::recordings::clips::scan(config.as_deref(), &recording_id)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -24,73 +23,42 @@ pub(crate) async fn deepmimic_intervals(
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn deepmimic_convert(
+pub(crate) async fn recording_clip_save(
     state: State<'_, DesktopState>,
-    request: DeepMimicConversionRequest,
-) -> Result<DeepMimicConversionJob, String> {
-    let jobs = std::sync::Arc::clone(&state.deepmimic_jobs);
-    tauri::async_runtime::spawn_blocking(move || jobs.start(request))
-        .await
-        .map_err(|e| e.to_string())?
+    request: RecordingClipRequest,
+) -> Result<RecordingClip, String> {
+    let config = state.config_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::runtime::recordings::clips::save(config.as_deref(), &request)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn deepmimic_status(
-    state: State<'_, DesktopState>,
-    job_id: String,
-) -> Result<DeepMimicConversionJob, String> {
-    let jobs = std::sync::Arc::clone(&state.deepmimic_jobs);
-    tauri::async_runtime::spawn_blocking(move || jobs.status(&job_id))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn deepmimic_cancel(
-    state: State<'_, DesktopState>,
-    job_id: String,
-) -> Result<DeepMimicConversionJob, String> {
-    let jobs = std::sync::Arc::clone(&state.deepmimic_jobs);
-    tauri::async_runtime::spawn_blocking(move || jobs.cancel(&job_id))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn deepmimic_jobs(
-    state: State<'_, DesktopState>,
-    recording_id: String,
-) -> Result<Vec<DeepMimicConversionJob>, String> {
-    let jobs = std::sync::Arc::clone(&state.deepmimic_jobs);
-    tauri::async_runtime::spawn_blocking(move || jobs.jobs(&recording_id))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn deepmimic_bundles(
+pub(crate) async fn recording_clips(
     state: State<'_, DesktopState>,
     recording_id: Option<String>,
-) -> Result<Vec<DeepMimicBundleSummary>, String> {
-    let jobs = std::sync::Arc::clone(&state.deepmimic_jobs);
-    tauri::async_runtime::spawn_blocking(move || jobs.bundles(recording_id.as_deref()))
-        .await
-        .map_err(|e| e.to_string())?
+) -> Result<Vec<RecordingClip>, String> {
+    let config = state.config_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::runtime::recordings::clips::list(config.as_deref(), recording_id.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn deepmimic_open_bundle(
+pub(crate) async fn recording_clip_open(
     state: State<'_, DesktopState>,
-    bundle_id: String,
+    clip_id: String,
 ) -> Result<(), String> {
-    let jobs = std::sync::Arc::clone(&state.deepmimic_jobs);
+    let config = state.config_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let directory = jobs.bundle_path(&bundle_id)?;
+        let (directory, _) =
+            crate::runtime::recordings::clips::resolve(config.as_deref(), &clip_id)?;
         tauri_plugin_opener::open_path(directory, None::<&str>).map_err(|e| e.to_string())
     })
     .await
@@ -147,11 +115,23 @@ pub(crate) fn recording_stop(
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) fn recording_open(
-    state: State<'_, DesktopState>,
-    id: String,
-) -> Result<(), String> {
+pub(crate) fn recording_open(state: State<'_, DesktopState>, id: String) -> Result<(), String> {
     crate::runtime::recordings::open_archive(state.config_dir.as_deref(), &id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn recording_clip_preview(
+    state: State<'_, DesktopState>,
+    recording_id: String,
+    interval_id: String,
+) -> Result<RecordingClipPreview, String> {
+    let config = state.config_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::runtime::recordings::clips::preview(config.as_deref(), &recording_id, &interval_id)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -272,24 +252,18 @@ mod tests {
     }
 
     #[test]
-    fn deepmimic_ipc_reports_unknown_ids_and_empty_history() {
+    fn clip_ipc_reports_unknown_ids_and_empty_catalog() {
         let config = crate::platform::helpers::test_directory()
-            .join(format!("deepmimic-ipc-{}", uuid::Uuid::new_v4()))
+            .join(format!("clip-ipc-{}", uuid::Uuid::new_v4()))
             .join("config");
         let app = app(config);
         let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap();
-        for command in ["deepmimic_status", "deepmimic_cancel"] {
-            assert_eq!(
-                invoke(&window, command, json!({"jobId":"missing"})),
-                Err(json!("Unknown conversion job"))
-            );
-        }
         assert!(
             invoke(
                 &window,
-                "deepmimic_intervals",
+                "recording_clip_intervals",
                 json!({"recordingId":"../outside"})
             )
             .is_err()
@@ -297,17 +271,17 @@ mod tests {
         assert!(
             invoke(
                 &window,
-                "deepmimic_open_bundle",
-                json!({"bundleId":"../outside"})
+                "recording_clip_open",
+                json!({"clipId":"../outside"})
             )
             .is_err()
         );
         assert_eq!(
-            invoke(&window, "deepmimic_jobs", json!({"recordingId":"missing"})),
+            invoke(&window, "recording_clips", json!({"recordingId":"missing"})),
             Ok(json!([]))
         );
         assert_eq!(
-            invoke(&window, "deepmimic_bundles", json!({"recordingId":null})),
+            invoke(&window, "recording_clips", json!({"recordingId":null})),
             Ok(json!([]))
         );
     }

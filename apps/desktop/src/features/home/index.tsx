@@ -1,26 +1,17 @@
 import { sendRuntimeCommand } from "../../runtime-command";
 import * as commands from "../../../generated/types";
 import { computed, defineComponent, onMounted, ref, toRef, watch } from "vue";
-import type { LoopStatus, PolicyEntry, PreviewInput } from "../../../generated/types";
+import type { LoopStatus } from "../../../generated/types";
 import { ScrollArea } from "../../components/scroll-area";
 import { Select } from "../../components/select";
 import { Slider } from "../../components/slider";
 import { requestDuckFocus } from "../../components/viewer-events";
+import { inputForPolicy, isWalkingPolicy } from "../../policy-input";
 import { persistWorldCache, useDesktopStore } from "../../store";
 import { DebugPage, debugPhysicalMachineFor, load } from "../debug";
 import { TrainingPage } from "../training";
 import { SceneStage } from "../scene-stage";
 import style from "./style.module.scss";
-
-const isWalkingPolicy = (policy: PolicyEntry | undefined) =>
-  policy?.slot === "walk" || /walking|velstand/i.test(policy?.file ?? "");
-
-const inputForPolicy = (policy: PolicyEntry | undefined): PreviewInput => ({
-  twist: isWalkingPolicy(policy) ? [0.15, 0, 0] : [0, 0, 0],
-  head: [0, 0, 0, 0],
-  body: [0, 0, 0],
-  targetDistanceM: null,
-});
 
 export const PreviewPage = defineComponent(() => {
   const store = useDesktopStore();
@@ -62,6 +53,7 @@ export const PreviewPage = defineComponent(() => {
   const selectedPolicy = computed(() =>
     cachedPolicies.value.find((policy) => policy.id === store.state.selectedPolicyId),
   );
+  const temporaryPolicy = computed(() => selectedPolicy.value?.kind === "temporary");
   const previewInput = toRef(store.state, "previewInput");
   const runtime = computed(() =>
     store.state.loop?.activeBody?.virtualMachineId ||
@@ -239,7 +231,7 @@ export const PreviewPage = defineComponent(() => {
       loopBusy.value ||
       busy.value ||
       !selectedPolicy.value ||
-      (physicalSyncEnabled.value && !torqueEnabled.value)
+      (physicalSyncEnabled.value && (!torqueEnabled.value || temporaryPolicy.value))
     )
       return;
     loopBusy.value = true;
@@ -257,7 +249,15 @@ export const PreviewPage = defineComponent(() => {
   const startRecording = async () => {
     const virtualId = selectedMachine.value?.id;
     const policyId = selectedPolicy.value?.id;
-    if (!virtualId || !policyId || recording.value || loopBusy.value || busy.value) return;
+    if (
+      !virtualId ||
+      !policyId ||
+      recording.value ||
+      loopBusy.value ||
+      busy.value ||
+      (temporaryPolicy.value && physicalSyncEnabled.value)
+    )
+      return;
     loopBusy.value = true;
     try {
       const status = await commands.recordingStart(virtualId, policyId, previewInput.value);
@@ -350,6 +350,7 @@ export const PreviewPage = defineComponent(() => {
       recording.value ||
       loopBusy.value ||
       busy.value ||
+      (temporaryPolicy.value && !physicalSyncEnabled.value && !detached.value) ||
       (!detached.value && !physicalSyncEnabled.value && !physicalSyncAvailable.value)
     )
       return;
@@ -428,6 +429,7 @@ export const PreviewPage = defineComponent(() => {
           aria-pressed={physicalSyncEnabled.value}
           disabled={
             recording.value ||
+            (temporaryPolicy.value && !physicalSyncEnabled.value && !detached.value) ||
             (!detached.value && !physicalSyncEnabled.value && !physicalSyncAvailable.value) ||
             loopBusy.value ||
             !!busy.value
@@ -448,7 +450,7 @@ export const PreviewPage = defineComponent(() => {
             disabled={recording.value || loopBusy.value || busy.value !== null}
             onClick={() => void selectPolicy(policy.id)}
           >
-            {policy.name}
+            {policy.kind === "temporary" ? `临时 · ${policy.name}` : policy.name}
           </button>
         ))}
         {!cachedPolicies.value.length && (
@@ -460,7 +462,13 @@ export const PreviewPage = defineComponent(() => {
           <div class={style.previewParameterPanel}>
             <div class={style.previewParameterHeader}>
               <strong>{selectedPolicy.value.name}</strong>
-              <small>{selectedPolicy.value.kind === "perpetual" ? "持续策略" : "动作策略"}</small>
+              <small>
+                {temporaryPolicy.value
+                  ? "本次启动有效"
+                  : selectedPolicy.value.kind === "perpetual"
+                    ? "持续策略"
+                    : "动作策略"}
+              </small>
             </div>
             {isWalkingPolicy(selectedPolicy.value) ? (
               <>
@@ -656,7 +664,9 @@ export const PreviewPage = defineComponent(() => {
                 (!controlRunning.value &&
                   (!selectedPolicy.value ||
                     (physicalSyncEnabled.value &&
-                      (!torqueEnabled.value || !physicalSyncAvailable.value))))))
+                      (!torqueEnabled.value ||
+                        !physicalSyncAvailable.value ||
+                        temporaryPolicy.value))))))
           }
           onClick={toggleLoop}
         >
@@ -671,7 +681,10 @@ export const PreviewPage = defineComponent(() => {
           disabled={
             loopBusy.value ||
             !!busy.value ||
-            (!recording.value && (!selectedMachine.value || !selectedPolicy.value))
+            (!recording.value &&
+              (!selectedMachine.value ||
+                !selectedPolicy.value ||
+                (temporaryPolicy.value && physicalSyncEnabled.value)))
           }
           onClick={() => void (recording.value ? stopLoop() : startRecording())}
         >
@@ -700,7 +713,9 @@ export const PreviewPage = defineComponent(() => {
           <button
             type="button"
             disabled={
-              physicalSyncEnabled.value || worldAtConfiguredPosition.value || loopBusy.value
+              physicalSyncEnabled.value ||
+              worldAtConfiguredPosition.value ||
+              loopBusy.value
             }
             onClick={() => void resetWorld()}
           >
