@@ -1,0 +1,10 @@
+{
+  "module": "foundation_support_reward.py",
+  "parameters": {
+    "yaw_rate_weight": 0.35,
+    "yaw_rate_scale_rad_s": 2.0,
+    "body_contact_weight": 1.2,
+    "body_contact_free_lift_m": 0.005,
+    "body_contact_ramp_m": 0.02
+  }
+}

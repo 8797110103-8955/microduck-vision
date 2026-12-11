@@ -9,7 +9,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::types::RecordingFrame;
+use crate::types::{RecordingFrame, RuntimeState};
 
 pub(super) const TIME_TOLERANCE_S: f64 = 1e-8;
 
@@ -42,6 +42,53 @@ pub(super) fn source_digest(path: &Path) -> Result<String, String> {
 
 pub(super) fn runtime_metadata(metadata: &Value) -> &Value {
     &metadata["runtime"]
+}
+
+pub(super) fn valid_simulation(
+    frame: &RecordingFrame,
+    metadata: &Value,
+) -> Result<(), &'static str> {
+    let runtime = runtime_metadata(metadata);
+    let profile = &runtime["simulation_execution"];
+    if profile["model_kind"].as_str().is_none()
+        || profile["periods"]["control_s"].as_f64().is_none_or(|period| period <= 0.0)
+        || profile["periods"]["physics_substeps"].as_u64().is_none_or(|steps| steps == 0) {
+        return Err("unsupported_source_profile");
+    }
+    if frame.status.runtime_state != RuntimeState::Running
+        || frame.status.sensor_failures != 0
+        || frame.status.active_body.is_none()
+    {
+        return Err("invalid_runtime_state");
+    }
+    let simulation = frame
+        .status
+        .simulation
+        .as_ref()
+        .ok_or("missing_simulation")?;
+    let names = runtime["joint_order"]
+        .as_array()
+        .ok_or("missing_joint_names")?;
+    if names.is_empty()
+        || simulation.motor_positions.len() != names.len()
+        || simulation.passive_positions.len() != names.len()
+    {
+        return Err("invalid_joint_or_policy_layout");
+    }
+    if !simulation.time.is_finite()
+        || simulation.time < 0.0
+        || simulation
+            .motor_positions
+            .iter()
+            .chain(&simulation.passive_positions)
+            .chain(&simulation.trunk_position)
+            .chain(&simulation.trunk_quaternion)
+            .chain(&simulation.base_velocity)
+            .any(|value| !value.is_finite())
+    {
+        return Err("non_finite_state");
+    }
+    Ok(())
 }
 
 pub(super) fn boundary_with_period(

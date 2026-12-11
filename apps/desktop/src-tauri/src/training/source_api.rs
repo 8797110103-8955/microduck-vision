@@ -3,9 +3,10 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use microduck_body_runtime::training::TaskBodyDescription;
 use serde::Deserialize;
 
-use crate::runtime::recordings::clips;
+use crate::runtime::recordings::{clips, recorded_start::project_recorded_start};
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
@@ -17,6 +18,13 @@ enum Request {
         recording_id: String,
         interval_id: String,
         directory: PathBuf,
+    },
+    ProjectStart {
+        recording_id: String,
+        mcap_sha256: String,
+        segment: u32,
+        tick: u64,
+        task: TaskBodyDescription,
     },
 }
 
@@ -37,6 +45,33 @@ pub(crate) fn run(config: &Path) -> Result<(), String> {
             interval_id,
             &directory,
         )?),
+        Request::ProjectStart {
+            recording_id,
+            mcap_sha256,
+            segment,
+            tick,
+            task,
+        } => {
+            let (initial_state, source_model) = project_recorded_start(
+                config,
+                &recording_id,
+                &mcap_sha256,
+                segment,
+                tick,
+                &task.joint_order,
+            )?;
+            let mut projected = serde_json::to_value(super::preview::RecordedStart {
+                recording_id,
+                mcap_sha256,
+                segment,
+                tick,
+                task_description: task,
+                initial_state,
+                frozen: false,
+            }).map_err(|error| error.to_string())?;
+            projected["sourceModelKind"] = serde_json::Value::String(source_model);
+            Ok(projected)
+        }
     }
     .map_err(|error| error.to_string())?;
     serde_json::to_writer(io::stdout().lock(), &result).map_err(|error| error.to_string())

@@ -16,7 +16,9 @@ const DOWNLOAD_ATTEMPTS: u8 = 3;
 
 fn main() {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+    // A shared Cargo target directory can reuse a build script from another checkout.
+    let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let repo = manifest
         .ancestors()
         .nth(3)
         .expect("repository directory");
@@ -42,9 +44,7 @@ fn main() {
     let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     if windows && msvc {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("assets");
+        let assets = manifest.join("../assets");
         let manifest = assets.join("windows-app-manifest.xml");
         println!("cargo:rerun-if-changed={}", manifest.display());
         println!("cargo:rustc-link-arg-bin=microduck-vision=/MANIFEST:EMBED");
@@ -58,16 +58,15 @@ fn main() {
     println!("cargo:rerun-if-env-changed=DUCK_ORT_ZIP");
     if windows {
         deploy_onnxruntime(&out, profile, &root, output);
-        deploy_mujoco(profile, output);
+        deploy_mujoco(profile, output, repo);
     }
 }
 
 // The product package links MuJoCo. The desktop deploys the same SDK runtime.
-fn deploy_mujoco(profile: &Path, output: &Path) {
+fn deploy_mujoco(profile: &Path, output: &Path, repo: &Path) {
     let sdk = PathBuf::from(
         std::env::var_os("DEP_MUJOCO_SDK").expect("body-runtime must provide the MuJoCo SDK"),
     );
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dll = sdk.join("bin/mujoco.dll");
     println!("cargo:rerun-if-changed={}", dll.display());
     for destination in [
@@ -90,9 +89,8 @@ fn deploy_mujoco(profile: &Path, output: &Path) {
         println!("cargo:rerun-if-changed={}", notices.join(name).display());
     }
     // Three.js loads STL through the Tauri asset protocol. Rust uses embedded MJCF and meshes.
-    let assets =
-        root.join("../../../vendor/microduck_rl/src/mjlab_microduck/robot/microduck/assets");
-    let model_license = root.join("../../../vendor/microduck_rl/LICENSE-MODELS.md");
+    let assets = repo.join("vendor/microduck_rl/src/mjlab_microduck/robot/microduck/assets");
+    let model_license = repo.join("vendor/microduck_rl/LICENSE-MODELS.md");
     let deployed = output.join("resources/microduck");
     if let Ok(entries) = std::fs::read_dir(&deployed) {
         for entry in entries {

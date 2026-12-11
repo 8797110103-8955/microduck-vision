@@ -106,6 +106,7 @@ impl ResolvedContract {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn register_simulation(
     registry: &mut loop_body::BackendRegistry,
     machine_id: &str,

@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::platform::logging;
 
 pub(crate) mod clips;
+pub(crate) mod recorded_start;
 mod source;
 use crate::runtime::policy::inference::PolicyTrace;
 use crate::types::{

@@ -13,10 +13,10 @@
 
 # Training
 
-- Register each task and its MJLab defaults in the method's Python `task.py`, then add it to `training/tasks.py`. Declare options through `training/parameters.py` so the desktop and CLI use the same defaults and ranges.
+- Register each task and its MJLab defaults in the method's Python `task.py`, then add it to `training/tasks.py`. Declare options through `training/parameters.py` so the desktop and CLI use the same defaults and ranges. For desktop tasks, declare the task label and input component in `task.py`. Resolve the training environment from the selected simulator and project recordings in the training method. Keep source and target models in the run evidence.
 - Keep the shared order of configuration, parameter resolution, training and scoring in `training/pipeline.py`. A method's `run.py` validates options, binds its inputs and provides its scorer. Keep reward logic, references and acceptance criteria with the method.
-- Pass source IDs or script paths through the desktop and CLI. Keep recording queries and clip export in `training/sources.py` and its desktop backend.
-- Archive the resolved inputs, checkpoints and score evidence in the run directory. Verify task discovery and parameter defaults, then exercise `describe`, `run` and `score` through the common entry point with a small fixture.
+- Pass source IDs or script paths through the desktop and CLI. Keep recording queries and native projection in `training/sources.py` and its desktop backend. Local Eureka providers implement `provide(context)`, live outside the source tree and select their own recordings, training groups and preview cases.
+- Archive the resolved inputs, checkpoints and score evidence in the round directory under `training/runs/`. Keep the latest optional `training-sources.json` summary in the experiment directory. Verify task discovery and parameter defaults, then exercise `describe`, `run` and `score` through the common entry point with a small fixture.
 
 # Commit rules
 

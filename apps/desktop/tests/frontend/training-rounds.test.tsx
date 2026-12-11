@@ -16,6 +16,9 @@ const round = {
     initialization: null,
   },
   progress: null,
+  previewModelKind: null,
+  previewStarts: [],
+  previewError: null,
   checkpoints: [
     { id: "model_10", file: "logs/model_10.pt", sha256: "a".repeat(64), iteration: 10 },
   ],
@@ -81,6 +84,254 @@ describe("training rounds and explicit publication", () => {
   setupAppTests();
   afterEach(() => vi.restoreAllMocks());
 
+  it("defaults new training to 6912 environments and accepts an explicit Eureka override", async () => {
+    const scriptKey = "microduck.training.eureka-source";
+    localStorage.removeItem(scriptKey);
+    const eureka = "Microduck-Eureka-StandUp-Flat-v1";
+    const taskSources = vi.spyOn(commands, "trainingTaskSources").mockImplementation(async (id) =>
+      id === eureka
+        ? {
+            targetModelKind: "xl330",
+            recordings: [{ id: "archived-pose", modelKinds: ["hd1910"] }],
+          }
+        : null,
+    );
+    vi.spyOn(commands, "trainingTaskConfiguration").mockImplementation(async (taskId) => {
+      const configuration = taskConfiguration(taskId);
+      configuration.training.numEnvs = 6912;
+      return configuration;
+    });
+    vi.spyOn(commands, "trainingRounds").mockResolvedValue([
+      {
+        ...round,
+        record: { ...round.record, taskId: eureka, experimentId: "stand-up" },
+        previewModelKind: "xl330",
+      },
+      {
+        ...round,
+        record: {
+          ...round.record,
+          runId: "run-compatible",
+          round: 2,
+          taskId: eureka,
+          experimentId: "stand-up",
+        },
+        previewModelKind: "hd1910-compatible",
+      },
+    ]);
+    const start = vi.spyOn(commands, "trainingStart").mockRejectedValue(new Error("test stop"));
+    const { wrapper, host, store } = await openTraining();
+    expect(field(wrapper, "并行环境数").attributes("placeholder")).toBe("6912");
+    await buttonByText(wrapper, "基线对照").trigger("click");
+    expect(field(wrapper, "并行环境数").attributes("placeholder")).toBe("6912");
+    await buttonByText(wrapper, "返回训练").trigger("click");
+    await field(wrapper, "任务").setValue(eureka);
+    await flushPromises();
+    expect(field(wrapper, "训练规则").element).toHaveProperty("value", "resume");
+    const source = field(wrapper, "数据源脚本");
+    expect(source.attributes("placeholder")).toBe(
+      "自定义的数据源提供脚本，默认 ./training/eureka.py",
+    );
+    expect(wrapper.text()).toContain("录制机型 HD1910 与目标机型 XL330 不同");
+    const history = field(wrapper, "历史轮次（继承或发布）");
+    await history.setValue("run-compatible");
+    expect(wrapper.text()).toContain("录制机型 HD1910 与目标机型 XL330 不同");
+    expect(taskSources.mock.calls.filter(([id]) => id === eureka)).toHaveLength(1);
+    await history.setValue("run-parent");
+    const count = field(wrapper, "并行环境数");
+    expect(count.attributes("placeholder")).toBe("6912");
+    expect(field(wrapper, "迭代数").attributes("placeholder")).toBe("30");
+    await buttonByText(wrapper, "开始训练").trigger("click");
+    await flushPromises();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start.mock.lastCall?.[0].args).not.toContain("--num-envs");
+    expect(start.mock.lastCall?.[0]).toMatchObject({
+      experimentId: "stand-up",
+      initialization: { mode: "resume", parentRunId: "run-parent" },
+    });
+    expect(start.mock.lastCall?.[0].args).toContain("./training/eureka.py");
+    expect(wrapper.text()).not.toContain("训练时会转换输入");
+    await field(wrapper, "训练规则").setValue("fresh");
+    expect(field(wrapper, "训练 ID").element).toHaveProperty(
+      "value",
+      expect.stringMatching(/^eureka-velstand-[a-f0-9]{7}$/),
+    );
+    await source.setValue("D:/fixture/training/eureka.py");
+    await count.setValue("512");
+    await field(wrapper, "训练 ID").setValue("eureka-switch-target");
+    const machine = store.state.virtualMachines.find(
+      ({ modelKind }) => modelKind === "hd1910-compatible",
+    )!;
+    store.state.selectedVirtualMachine = machine.id;
+    await flushPromises();
+    expect(field(wrapper, "训练规则").element).toHaveProperty("value", "fresh");
+    expect(taskSources.mock.calls.filter(([id]) => id === eureka)).toHaveLength(1);
+    await buttonByText(wrapper, "开始训练").trigger("click");
+    await flushPromises();
+    expect(start.mock.lastCall?.[0]).toMatchObject({
+      experimentId: "eureka-switch-target",
+      virtualMachineId: machine.id,
+      initialization: null,
+    });
+    const args = start.mock.lastCall?.[0].args ?? [];
+    expect(args.slice(args.indexOf("--num-envs"))).toEqual(["--num-envs", "512"]);
+    expect(args).toContain("D:/fixture/training/eureka.py");
+    expect(localStorage.getItem(scriptKey)).toBe("D:/fixture/training/eureka.py");
+    await count.setValue("");
+    await buttonByText(wrapper, "开始训练").trigger("click");
+    await flushPromises();
+    expect(start).toHaveBeenCalledTimes(3);
+    expect(start.mock.lastCall?.[0].args).not.toContain("--num-envs");
+    wrapper.unmount();
+    host.remove();
+    localStorage.removeItem(scriptKey);
+  });
+
+  it("previews an unfinished Eureka model in publication and starts the temporary ONNX", async () => {
+    const eureka = "Microduck-Eureka-StandUp-Flat-v1";
+    vi.spyOn(commands, "trainingRounds").mockResolvedValue([
+      {
+        ...round,
+        record: { ...round.record, taskId: eureka, experimentId: "stand-up" },
+        checkpoints: [
+          ...round.checkpoints,
+          { ...round.checkpoints[0], id: "model_25", iteration: 25 },
+        ],
+        previewModelKind: "hd1910",
+        previewStarts: [
+          { id: "low-a", label: "深蹲 A" },
+          { id: "standing", label: "站姿" },
+        ],
+      },
+    ]);
+    const backend = new TestBackend(memoryServoCatalog);
+    const { wrapper, host, store } = await mountApp(backend);
+    const scene = await commands.officialSceneModel();
+    const temporary = {
+      id: "temporary:eureka",
+      name: "Eureka · 第 10 次更新",
+      file: "policy.onnx",
+      sourceUrl: "",
+      cached: true,
+      selected: true,
+      size: 100,
+      kind: "temporary",
+      slot: "walk",
+      command: {
+        slot: null,
+        encoding: null,
+        idle: null,
+        defaultTwist: [0.25, 0, 0],
+        twist: null,
+        head: null,
+        body: null,
+        periodS: null,
+        endPhase: null,
+        sit: null,
+        stand: null,
+      },
+    } satisfies Awaited<ReturnType<typeof commands.trainingAddTemporaryOnnx>>;
+    const add = vi.spyOn(commands, "trainingAddTemporaryOnnx").mockResolvedValue(temporary);
+    vi.spyOn(commands, "policyList").mockResolvedValue([temporary]);
+    const frame = {
+      runId: "run-parent",
+      sequence: 0,
+      environmentIndex: 0,
+      modelKind: "hd1910" as const,
+      executionFingerprint: "preview",
+      positions: [],
+      trunkPosition: [0, 0, 0.05] as [number, number, number],
+      trunkQuaternion: [1, 0, 0, 0] as [number, number, number, number],
+      frame: scene.defaultFrame,
+      previewScene: null,
+    };
+    const preview = vi.spyOn(commands, "trainingPreview").mockResolvedValue({
+      scene,
+      frames: [
+        frame,
+        {
+          ...frame,
+          sequence: 1,
+          trunkPosition: [0, 0, 0.119],
+          frame: { ...frame.frame, bodies: [[0, 0, 0.119, 1, 0, 0, 0]] },
+        },
+      ],
+      sampleIntervalMs: 20,
+      report: {
+        logPath: "logs/preview-test.jsonl",
+        runId: "run-parent",
+        checkpointId: "model_10",
+        policySha256: "test",
+        executionFingerprint: "preview",
+        command: { twist: [0, 0, 0], head: [0, 0, 0, 0], body: [0, 0, 0], targetDistanceM: null },
+        steps: 250,
+        policySteps: 250,
+        seconds: 5,
+        displacementM: [0, 0],
+        minHeightM: 0.05,
+        maxTiltDeg: 15,
+        uprightFraction: 1,
+      },
+    });
+    const machine = await commands.virtualMachineCreate({
+      ...store.state.virtualMachines[0],
+      name: "预览 HD1910",
+      modelKind: "hd1910",
+      servoModel: "hd1910",
+    });
+    store.state.virtualMachines.push(machine);
+    await buttonByText(wrapper, "训练").trigger("click");
+    await flushPromises();
+    expect(field(wrapper, "任务").element).toHaveProperty("value", round.record.taskId);
+    expect(wrapper.text()).not.toContain("预览保存点");
+    expect(buttonByText(wrapper, "策略发布").attributes("disabled")).toBeUndefined();
+    await buttonByText(wrapper, "策略发布").trigger("click");
+    expect(field(wrapper, "训练任务").element).toHaveProperty("value", eureka);
+    expect(field(wrapper, "预览模拟机").element).toHaveProperty("value", machine.id);
+    expect(wrapper.text()).not.toContain("联合数据源");
+    expect(wrapper.text()).toContain("已有保存点");
+    expect(buttonByText(wrapper, "发布").attributes("disabled")).toBeDefined();
+    await field(wrapper, "预览保存点").setValue("model_10");
+    await field(wrapper, "起始姿势").setValue("standing");
+    await buttonByText(wrapper, "预览").trigger("click");
+    await flushPromises();
+    expect(preview).toHaveBeenCalledWith({
+      runId: "run-parent",
+      checkpointId: "model_10",
+      virtualMachineId: machine.id,
+      startId: "standing",
+    });
+    expect(store.state.tab).toBe("training");
+    expect(viewerSetSimulationFrame).toHaveBeenCalled();
+    await vi.waitFor(() =>
+      expect(viewerSetSimulationFrame).toHaveBeenLastCalledWith(
+        expect.objectContaining({ trunkPosition: [0, 0, 0.119] }),
+        true,
+      ),
+    );
+    expect(wrapper.get('section[aria-label="策略发布"]').text()).toContain("预览 5.0 秒");
+    await buttonByText(wrapper, "临时添加到 ONNX").trigger("click");
+    await flushPromises();
+    expect(add).toHaveBeenCalledWith({
+      runId: "run-parent",
+      checkpointId: "model_10",
+      virtualMachineId: machine.id,
+    });
+    expect(store.state.tab).toBe("training");
+    expect(store.state.selectedPolicyId).toBe(temporary.id);
+    await buttonByText(wrapper, "ONNX").trigger("click");
+    await flushPromises();
+    expect(buttonByText(wrapper, "临时 · Eureka · 第 10 次更新").exists()).toBe(true);
+    expect(wrapper.get('input[aria-label="前进速度"]').element).toHaveProperty("value", "0.25");
+    await buttonByText(wrapper, "开启控制环").trigger("click");
+    await flushPromises();
+    expect(backend.calls.find(({ name }) => name === "runtime_command")?.payload).toMatchObject({
+      request: { kind: "policy", policy_id: temporary.id, input: { twist: [0.25, 0, 0] } },
+    });
+    wrapper.unmount();
+    host.remove();
+  });
+
   it("defaults to the latest checkpoint for the same task and motor", async () => {
     const saved = await savedProgress();
     const latest = {
@@ -111,7 +362,7 @@ describe("training rounds and explicit publication", () => {
     expect(field(wrapper, "训练规则").element).toHaveProperty("value", "resume");
     expect(field(wrapper, "训练历史").element).toHaveProperty("value", "walk");
     expect(field(wrapper, "历史轮次（继承或发布）").element).toHaveProperty("value", "run-latest");
-    expect(field(wrapper, "历史轮次（继承或发布）").findAll("option")).toHaveLength(2);
+    expect(field(wrapper, "历史轮次（继承或发布）").findAll("option")).toHaveLength(3);
     expect(wrapper.text()).not.toContain("Checkpoint");
     await buttonByText(wrapper, "开始训练").trigger("click");
     await flushPromises();

@@ -77,7 +77,7 @@ pnpm release # 默认发布目录 `target/bin/`
 > 可左转 [release](https://github.com/8797110103-8955/microduck-vision/releases) 下载模仿策略
 
 - [x] DeepMimic 风格的运动模仿训练。
-- [ ] DeepMimic -> Eureka
+- [x] DeepMimic -> [Eureka](apps/training/python/eureka/validation) -> batch_* 赛博抽卡过程
 
 ---
 

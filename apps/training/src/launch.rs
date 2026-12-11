@@ -54,8 +54,16 @@ pub fn registered_tasks(
     working_dir: &Path,
     config_dir: Option<&Path>,
 ) -> Result<Vec<String>, String> {
-    let output = query_tasks(working_dir, config_dir, None)?;
+    let output = query_tasks(working_dir, config_dir, &[])?;
     serde_json::from_slice(&output).map_err(|error| format!("Python 任务列表无效：{error}"))
+}
+
+pub fn desktop_tasks(
+    working_dir: &Path,
+    config_dir: Option<&Path>,
+) -> Result<Vec<crate::tasks::DesktopTrainingTask>, String> {
+    let output = query_tasks(working_dir, config_dir, &["--desktop"])?;
+    serde_json::from_slice(&output).map_err(|error| format!("Python 桌面任务列表无效：{error}"))
 }
 
 pub fn task_configuration(
@@ -63,30 +71,27 @@ pub fn task_configuration(
     config_dir: Option<&Path>,
     task_id: &str,
 ) -> Result<crate::tasks::TaskConfiguration, String> {
-    let output = query_tasks(working_dir, config_dir, Some(task_id))?;
+    let output = query_tasks(working_dir, config_dir, &["--task", task_id])?;
     serde_json::from_slice(&output).map_err(|error| format!("Python 任务配置无效：{error}"))
 }
 
 fn query_tasks(
     working_dir: &Path,
     config_dir: Option<&Path>,
-    task_id: Option<&str>,
+    args: &[&str],
 ) -> Result<Vec<u8>, String> {
     let working_dir = std::path::absolute(working_dir).map_err(|error| error.to_string())?;
     validate_training_project(&working_dir)?;
     let environment = environment_path(config_dir)?;
     let root = environment.join("task-discovery");
     // Configuration requests can overlap when the selected task changes.
-    let modules = if task_id.is_some() {
+    let modules = if args.starts_with(&["--task"]) {
         root.join(crate::progress::new_training_run_id())
     } else {
         root
     };
     let mut command = pinned_python("uv", &working_dir, &environment);
-    command.args(["-m", "training.tasks"]);
-    if let Some(task_id) = task_id {
-        command.args(["--task", task_id]);
-    }
+    command.args(["-m", "training.tasks"]).args(args);
     let output = command
         .current_dir(&working_dir)
         .output()

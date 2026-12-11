@@ -32,6 +32,7 @@ def parse_parameters(argv):
     for path in ("application-root", "native-executable", "native-config"):
         parser.add_argument(f"--{path}", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--native-machine", help=argparse.SUPPRESS)
+    parser.add_argument("--target-model", choices=("xl330", "hd1910", "hd1910-compatible"))
     flags = {flag.split("=", 1)[0] for flag in argv}
     if "--hf-jobs" in flags:
         parser.error("desktop training runs locally")
@@ -50,13 +51,17 @@ def parse_parameters(argv):
     return parser, args, trailing, flags, method, method_options
 
 
-def load_configuration(args, trailing, method, joints, source_factory):
+def load_configuration(args, trailing, method, joints, target_model):
+    target_environment = getattr(method, "target_environment", None)
+    source_factory = getattr(method, "source_spec_factory", None)
     cfg = task_config(args.task, trailing, num_envs=args.num_envs, terrain=args.terrain,
                       seed=args.seed, iterations=args.iterations,
-                      default_num_envs=1 if args.operation == "evaluate-teacher" else DEFAULT_NUM_ENVS)
+                      default_num_envs=1 if args.operation == "evaluate-teacher" else DEFAULT_NUM_ENVS,
+                      environment=target_environment(target_model) if target_environment else None)
+    source_factory = source_factory(target_model) if source_factory else None
     description = describe_task(args.task, cfg.env, joints, source_spec_factory=source_factory)
-    binding = method.bind(args, cfg, description, SourceContext(args, description)) if method is not None else None
-    return cfg, description, binding
+    binding = method.bind(args, cfg, description, SourceContext(args, description, target_model)) if method is not None else None
+    return cfg, description, binding, source_factory
 
 
 def main(argv=None):
@@ -79,23 +84,26 @@ def main(argv=None):
     requested = requested_values(args, flags, method_options)
     if trailing:
         requested["upstream_options"] = trailing
-    source = getattr(method, "source_spec_factory", None)
-    source_factory = source() if source is not None else None
 
-    def configure(joints):
-        return load_configuration(args, trailing, method, joints, source_factory)
+    def configure(joints, model):
+        return load_configuration(args, trailing, method, joints, model)
 
     if args.operation == "describe":
         if not isinstance(args.joint_order, list) or not args.joint_order:
             parser.error("describe requires --joint-order")
         with redirect_stdout(sys.stderr):
-            cfg, result, binding = configure(args.joint_order)
+            cfg, result, binding, _ = configure(args.joint_order, args.target_model or "xl330")
             parameters = effective_values(cfg, domain_randomization)
             if binding is not None:
                 parameters.update(binding.effective_parameters())
+            recordings = getattr(binding, "recording_models", {})
             result = {
                 **result, "training_inputs_sha256": training_inputs_sha256(binding, parameters),
                 "training_parameters": {"requested": requested, "effective": parameters},
+                "training_sources": {
+                    "targetModelKind": args.target_model or "xl330",
+                    "recordings": [{"id": key, "modelKinds": models} for key, models in sorted(recordings.items())],
+                },
             }
         print(json.dumps(result, allow_nan=False))
         return
@@ -108,7 +116,7 @@ def main(argv=None):
     tracking = (record_execution(run_dir, args.task, requested, domain_randomization)
                 if args.operation == "run" else nullcontext())
     with tracking as result:
-        execute(args, parser, configure, run_dir, domain_randomization, source_factory, result)
+        execute(args, parser, configure, run_dir, domain_randomization, result)
     if args.operation == "run" and method is not None:
         score_round(args, method)
 
@@ -127,11 +135,13 @@ def install_preview(args, cfg, profile):
         install_training_preview(cfg.env, profile, run_id, args.preview_bodies)
 
 
-def execute(args, parser, configure, run_dir, domain_randomization, source_factory, result):
+def execute(args, parser, configure, run_dir, domain_randomization, result):
     from training.body import load_profile
 
     profile = load_profile(args.profile)
-    cfg, _, binding = configure(profile.execution["joint_order"])
+    if args.target_model is not None and profile.model_kind != args.target_model:
+        raise ValueError("Selected target model differs from the resolved training profile")
+    cfg, _, binding, source_factory = configure(profile.execution["joint_order"], profile.model_kind)
     if args.described_input_sha256 is not None:
         parameters = effective_values(cfg, domain_randomization)
         if binding is not None:

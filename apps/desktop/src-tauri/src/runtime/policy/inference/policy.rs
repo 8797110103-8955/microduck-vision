@@ -105,12 +105,14 @@ impl LoadedPolicy {
 
 struct PolicyTickController<'a> {
     policy: Option<&'a mut LoadedPolicy>,
+    scripted_action: Option<[f32; ACTION_LEN]>,
     command: Command,
     core: &'a mut PolicyControlCore,
     last_trace: &'a mut Option<PolicyTrace>,
     last_frame: &'a mut Option<PolicyStateSnapshot>,
     active_net: &'a mut Option<Net>,
     seed_from_sensors: &'a mut bool,
+    gait_clock_step: &'a mut u64,
 }
 
 impl LoopController for PolicyTickController<'_> {
@@ -149,19 +151,34 @@ impl LoopController for PolicyTickController<'_> {
         if selected_net != requested_net {
             stages.push("select_standing");
         }
-        let raw_action = policy.infer(&observation, selected_net)?;
+        let clocked = match (&*policy, self.scripted_action) {
+            (LoadedPolicy::Local(local), None) => {
+                local.clocked_observation(&observation, *self.gait_clock_step)
+            }
+            _ => None,
+        };
+        let raw_action = if let Some(action) = self.scripted_action {
+            stages.push("scripted_action");
+            action
+        } else {
+            stages.push("infer");
+            policy.infer(clocked.as_ref().unwrap_or(&observation), selected_net)?
+        };
         let output = self.core.control_tick(&ControlTickInput {
             backend_state: backend_state.clone(),
             command: self.command,
             raw_action: raw_action.to_vec(),
         })?;
-        stages.extend(["infer", "decode", "target", "validate", "bind"]);
+        if clocked.is_some() {
+            *self.gait_clock_step += 1;
+        }
+        stages.extend(["decode", "target", "validate", "bind"]);
         *self.last_trace = Some(PolicyTrace {
             phase: status.phase,
             command: self.command,
             imu: output.imu,
             imu_source: output.imu_source,
-            observation: output.observation,
+            observation: clocked.map_or(output.observation, |input| input.as_slice().to_vec()),
             action: output.action.clone(),
             raw_targets: Some(output.raw_targets),
             body_targets: Some(output.canonical_target.clone()),
@@ -204,6 +221,7 @@ pub struct MicroDuckPolicyRunner {
     hardware_velocity_feedback: bool,
     active_net: Option<Net>,
     seed_from_sensors: bool,
+    gait_clock_step: u64,
     last_frame: Option<PolicyStateSnapshot>,
     stop_snapshot: Option<PolicyStateSnapshot>,
 }
@@ -250,6 +268,7 @@ impl MicroDuckPolicyRunner {
             hardware_velocity_feedback: false,
             active_net: None,
             seed_from_sensors: true,
+            gait_clock_step: 0,
             last_frame: None,
             stop_snapshot: None,
         })
@@ -364,13 +383,30 @@ impl MicroDuckPolicyRunner {
     }
 
     pub(crate) fn install_policy(&mut self, prepared: PreparedPolicy) -> Result<(), LoopError> {
+        self.install_policy_at_targets(prepared, None)
+    }
+
+    pub(crate) fn install_policy_at_targets(
+        &mut self,
+        prepared: PreparedPolicy,
+        applied_targets: Option<&[f64]>,
+    ) -> Result<(), LoopError> {
         if self.status().phase == LoopPhase::Homing {
             return Err(LoopError::Controller(
                 "policy switch is not allowed during homing".into(),
             ));
         }
+        if applied_targets.is_some()
+            && prepared.velocity_delay != self.body.config().velocity_observation_delay_ticks
+        {
+            return Err(LoopError::Controller(
+                "continuous handoff requires matching velocity observation delays".into(),
+            ));
+        }
         self.core.set_config(prepared.config)?;
-        self.apply_velocity_observation_delay(prepared.velocity_delay)?;
+        if applied_targets.is_none() {
+            self.apply_velocity_observation_delay(prepared.velocity_delay)?;
+        }
         prepared
             .policy
             .lock()
@@ -379,7 +415,11 @@ impl MicroDuckPolicyRunner {
         self.policy = Some(prepared.policy);
         self.policy_home = prepared.home;
         self.core.set_policy_home(self.policy_home);
-        self.seed_from_sensors = true;
+        self.seed_from_sensors = applied_targets.is_none();
+        self.gait_clock_step = 0;
+        if let Some(targets) = applied_targets {
+            self.core.seed_from_pose(targets)?;
+        }
         self.last_trace = None;
         self.active_net = None;
         self.last_frame = None;
@@ -394,6 +434,7 @@ impl MicroDuckPolicyRunner {
             policy.reset();
         }
         self.seed_from_sensors = true;
+        self.gait_clock_step = 0;
         self.core.reset();
         self.last_trace = None;
         self.active_net = None;
@@ -481,6 +522,14 @@ impl MicroDuckPolicyRunner {
     }
 
     pub fn tick(&mut self, dt: Duration) -> Result<(), LoopError> {
+        self.tick_with_action(dt, None)
+    }
+
+    pub(crate) fn tick_with_action(
+        &mut self,
+        dt: Duration,
+        scripted_action: Option<[f32; ACTION_LEN]>,
+    ) -> Result<(), LoopError> {
         self.last_trace = None;
         // A body without a controller is a sampling source. In particular, do not let
         // simulation fall/settle while the UI is still installing its first policy.
@@ -498,12 +547,14 @@ impl MicroDuckPolicyRunner {
             .map_err(|_| LoopError::Controller("policy session lock poisoned".into()))?;
         let mut controller = PolicyTickController {
             policy: policy.as_deref_mut(),
+            scripted_action,
             command: self.command,
             core: &mut self.core,
             last_trace: &mut self.last_trace,
             last_frame: &mut self.last_frame,
             active_net: &mut self.active_net,
             seed_from_sensors: &mut self.seed_from_sensors,
+            gait_clock_step: &mut self.gait_clock_step,
         };
         let result = self.body.tick_with_controller(dt, &mut controller);
         if result.is_ok()

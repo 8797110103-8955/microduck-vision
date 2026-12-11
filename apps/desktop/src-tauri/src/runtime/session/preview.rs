@@ -328,7 +328,7 @@ mod tests {
         let default_twist = entry.command.as_ref().and_then(|command| command.default_twist);
         assert_eq!(
             candidate.report.command.twist,
-            default_twist.unwrap_or([0.15, 0.0, 0.0]),
+            default_twist.unwrap_or([if request.start_id.is_some() { 0.0 } else { 0.15 }, 0.0, 0.0]),
         );
         if default_twist.is_some() {
             assert_eq!(entry.slot.as_deref(), Some("walk"));

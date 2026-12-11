@@ -52,7 +52,8 @@ class ReferenceState:
         self.robot = env.scene["robot"]
         names = self.robot.joint_names
         self.motor_ids = [names.index(name) for name in motion.joint_names]
-        self.passive_ids = [names.index(f"passive_{name}_backlash") for name in motion.joint_names]
+        self.passive_ids = [names.index(f"passive_{name}_backlash") for name in motion.joint_names
+                            if f"passive_{name}_backlash" in names]
         self.foot_ids = [self.robot.site_names.index(foot["site"]) for foot in motion.manifest["feet"]]
         self.clock = ReferenceClock(env.num_envs, env.step_dt, device=env.device, step_counter=env.common_step_counter)
         self.heading = torch.zeros(env.num_envs, dtype=motion.dtype, device=env.device)
@@ -86,15 +87,15 @@ class ReferenceState:
         ids = slice(None) if env_ids is None else env_ids
         data, origins = self.robot.data, self.env.scene.env_origins[ids]
         return {
-            "output_qpos": data.joint_pos[ids][:, self.motor_ids] + data.joint_pos[ids][:, self.passive_ids],
-            "output_qvel": data.joint_vel[ids][:, self.motor_ids] + data.joint_vel[ids][:, self.passive_ids],
+            "output_qpos": data.joint_pos[ids][:, self.motor_ids] + (data.joint_pos[ids][:, self.passive_ids] if self.passive_ids else 0),
+            "output_qvel": data.joint_vel[ids][:, self.motor_ids] + (data.joint_vel[ids][:, self.passive_ids] if self.passive_ids else 0),
             "root_pos": data.root_link_pos_w[ids] - origins,
             "root_quat_wxyz": data.root_link_quat_w[ids],
             "foot_pos_world": data.site_pos_w[ids][:, self.foot_ids] - origins[:, None, :],
         }
 
 
-def initialize_reference(env, env_ids, bundle, manifest_sha256, recipe, reset_enabled=False):
+def initialize_reference(env, env_ids, bundle, manifest_sha256, recipe, reset_enabled=False, remap_actions=False):
     del env_ids
     motion = ReferenceMotion(bundle, device=env.device)
     if motion.manifest_sha256 != manifest_sha256:
@@ -103,7 +104,7 @@ def initialize_reference(env, env_ids, bundle, manifest_sha256, recipe, reset_en
     if reset_enabled:
         from .reset import ResetController
 
-        env._deepmimic_reference.reset_controller = ResetController(env._deepmimic_reference)
+        env._deepmimic_reference.reset_controller = ResetController(env._deepmimic_reference, remap_actions)
 
 
 def reset_reference_clock(env, env_ids):
@@ -170,16 +171,14 @@ class ReferenceMetrics(RecorderTerm):
         self.stream.close()
 
 
-def install_reference(cfg, bundle, run_dir, *, recipe=None, with_reset=True, expected_hash=None):
+def install_reference(cfg, bundle, run_dir, *, recipe=None, with_reset=True, expected_hash=None, remap_actions=False):
     recipe = default_recipe() if recipe is None else recipe
     motion = ReferenceMotion(bundle)
     if expected_hash is not None and motion.manifest_sha256 != expected_hash:
         raise ValueError("DeepMimic bundle manifest changed before installing the reference")
-    if motion.manifest["body"]["model_kind"] != "xl330":
-        raise ValueError("DeepMimic task requires an XL330 source")
     parameters = {
         "bundle": str(Path(bundle).resolve()), "manifest_sha256": motion.manifest_sha256,
-        "recipe": recipe,
+        "recipe": recipe, "remap_actions": remap_actions,
     }
     cfg.env.events["initialize_reference"] = EventTermCfg(func=initialize_reference, mode="startup", params=parameters)
     cfg.env.events["reset_reference_clock"] = EventTermCfg(func=reset_reference_clock, mode="reset")
@@ -204,7 +203,7 @@ def install_reference(cfg, bundle, run_dir, *, recipe=None, with_reset=True, exp
     if with_reset:
         from .reset import install_reset
 
-        install_reset(cfg, motion, run_dir, recipe)
+        install_reset(cfg, motion, run_dir, recipe, remap_actions=remap_actions)
     snapshot = {
         "bundle_id": motion.manifest["bundle_id"], "manifest_sha256": motion.manifest_sha256,
         "clip_sha256": motion.manifest["clip"]["sha256"], "recipe": resolved_recipe(cfg, recipe),

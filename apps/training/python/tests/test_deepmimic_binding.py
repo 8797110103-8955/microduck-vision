@@ -64,7 +64,7 @@ def make_bundle(path, description, *, frames=12):
 class DeepMimicBindingTests(unittest.TestCase):
     def test_bundle_digest_layout_and_history_window(self):
         from deepmimic.run import TrainingBinding
-        from deepmimic.task import TASK_ID
+        from deepmimic.task import TASK_ID, make_env_cfg
         from training.runtime import describe_task, task_config
 
         cfg = task_config(TASK_ID, [], num_envs=2, seed=17, iterations=3)
@@ -73,6 +73,12 @@ class DeepMimicBindingTests(unittest.TestCase):
             path = Path(directory)
             digest = make_bundle(path, task)
             self.assertEqual(TrainingBinding(cfg, path, task, expected_hash=digest).method, METHOD)
+            target = task_config(TASK_ID, [], environment=make_env_cfg("hd1910"), num_envs=2)
+            target_task = describe_task(TASK_ID, target.env, JOINTS)
+            binding = TrainingBinding(target, path, target_task, target_model="hd1910")
+            self.assertFalse(target_task["requires_backlash"])
+            self.assertTrue(binding.remap_actions)
+            self.assertIn(["xl330"], binding.recording_models.values())
             with self.assertRaisesRegex(ValueError, "manifest changed"):
                 TrainingBinding(cfg, path, task, expected_hash="c" * 64)
             with self.assertRaisesRegex(ValueError, "joint order"):

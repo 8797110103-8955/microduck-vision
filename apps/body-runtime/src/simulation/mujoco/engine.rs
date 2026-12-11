@@ -218,6 +218,50 @@ impl CompiledScene {
         unsafe { *self.data().qpos.add(index) = value };
     }
 
+    pub(crate) fn set_velocity(&mut self, index: usize, value: f64) {
+        assert!(index < self.model().nv as usize);
+        unsafe { *self.data().qvel.add(index) = value };
+    }
+
+    pub(crate) fn restore_root(&mut self, pose: [f64; 7], velocity: [f64; 6]) -> bool {
+        let Some(root) = self.trunk_freejoint() else {
+            return false;
+        };
+        for (index, value) in pose.into_iter().enumerate() {
+            self.set_position(root.qpos + index, value);
+        }
+        for (index, value) in velocity.into_iter().enumerate() {
+            self.set_velocity(root.dof + index, value);
+        }
+        true
+    }
+
+    pub(crate) fn clamp_joint_position(&self, joint: DrivenJoint, value: f64) -> f64 {
+        let id = joint.id as usize;
+        let model = self.model();
+        unsafe {
+            if *model.jnt_limited.add(id) {
+                value.clamp(
+                    *model.jnt_range.add(2 * id),
+                    *model.jnt_range.add(2 * id + 1),
+                )
+            } else {
+                value
+            }
+        }
+    }
+
+    pub(crate) fn floor_and_feet(&self) -> Option<(i32, [i32; 2])> {
+        let geom = |name: &CStr| self.name_id(ffi::mjOBJ_GEOM, name);
+        Some((
+            geom(c"floor")?,
+            [
+                geom(c"left_foot_collision")?,
+                geom(c"right_foot_collision")?,
+            ],
+        ))
+    }
+
     pub(crate) fn forward(&mut self) {
         unsafe { ffi::mj_forward(self.model.0.as_ptr(), self.data.0.as_ptr()) };
     }

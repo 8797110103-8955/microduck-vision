@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use duck_body::{AssetResolver, BodyTemplate, OfficialScene, SceneFrame};
 use loop_body::{BackendImuSample, BackendJointSample, BackendPositionTargets, ControlBackend};
+use serde::{Deserialize, Serialize};
 use servo::ServoError;
 
 use super::bam::friction_budget;
@@ -29,6 +30,24 @@ struct Joint {
     passive: Option<JointAddress>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BacklashInitialState {
+    pub positions: Vec<f64>,
+    pub velocities: Vec<f64>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SimulationInitialState {
+    pub root_pose: [f64; 7],
+    pub root_velocity: [f64; 6],
+    pub joint_positions: Vec<f64>,
+    pub joint_velocities: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backlash: Option<BacklashInitialState>,
+}
+
 pub struct NativeSimulation {
     engine: CompiledScene,
     joints: Vec<Option<Joint>>,
@@ -39,6 +58,7 @@ pub struct NativeSimulation {
     targets: Vec<f64>,
     requested_targets: Vec<f64>,
     target_history: VecDeque<Vec<f64>>,
+    recent_applied_targets: VecDeque<Vec<f64>>,
     delay_rng: u64,
     response: ActuatorResponse,
     delay_seed: u64,
@@ -99,6 +119,7 @@ impl NativeSimulation {
             requested_targets: template.control.home_pose.clone(),
             profile: profile.motor,
             target_history: VecDeque::new(),
+            recent_applied_targets: VecDeque::new(),
             delay_rng: profile.delay_seed,
             response: profile.response,
             delay_seed: profile.delay_seed,
@@ -181,8 +202,76 @@ impl NativeSimulation {
         self.friction.fill(0.0);
         self.effective_voltage = self.profile.vin;
         self.target_history.clear();
+        self.recent_applied_targets.clear();
         self.delay_rng = self.delay_seed;
         self.step = 0;
+        self.publish()
+    }
+
+    pub(super) fn restore_initial(
+        &mut self,
+        state: &SimulationInitialState,
+    ) -> Result<(), ServoError> {
+        if state.joint_positions.len() != self.joints.len()
+            || state.joint_velocities.len() != self.joints.len()
+            || !state
+                .root_pose
+                .iter()
+                .chain(&state.root_velocity)
+                .chain(&state.joint_positions)
+                .chain(&state.joint_velocities)
+                .all(|v| v.is_finite())
+            || (state.root_pose[3..].iter().map(|v| v * v).sum::<f64>() - 1.0).abs() > 1e-6
+        {
+            return Err(failure("invalid native replay initial state"));
+        }
+        let backlash = state.backlash.as_ref();
+        if self.joints.iter().flatten().any(|joint| joint.passive.is_some()) != backlash.is_some()
+            || backlash.is_some_and(|state| {
+                state.positions.len() != self.joints.len()
+                    || state.velocities.len() != self.joints.len()
+                    || !state.positions.iter().chain(&state.velocities).all(|v| v.is_finite())
+            })
+        {
+            return Err(failure("initial backlash state does not match the native replay model"));
+        }
+        let mut positions = state.joint_positions.clone();
+        for (position, joint) in positions.iter_mut().zip(&self.joints) {
+            if let Some(joint) = joint.filter(|joint| joint.passive.is_none()) {
+                let clamped = self.engine.clamp_joint_position(joint.driven, *position);
+                // At an exact limit, parsing the projected JSON can round by one ULP.
+                if (*position - clamped).abs() > 1e-10 {
+                    return Err(failure(
+                        "initial state requires legal non-backlash joint positions",
+                    ));
+                }
+                *position = clamped;
+            }
+        }
+        if !self
+            .engine
+            .restore_root(state.root_pose, state.root_velocity)
+        {
+            return Err(failure("native replay scene has no trunk freejoint"));
+        }
+        for (slot, joint) in self.joints.iter().enumerate() {
+            if let Some(joint) = joint {
+                let address = joint.driven.address;
+                self.engine.set_position(address.qpos, positions[slot]);
+                self.engine
+                    .set_velocity(address.dof, state.joint_velocities[slot]);
+                if let (Some(passive), Some(state)) = (joint.passive, backlash) {
+                    self.engine.set_position(passive.qpos, state.positions[slot]);
+                    self.engine.set_velocity(passive.dof, state.velocities[slot]);
+                    positions[slot] += state.positions[slot];
+                }
+            }
+        }
+        self.requested_targets.clone_from(&positions);
+        self.targets = positions;
+        self.target_history =
+            std::iter::repeat_n(self.targets.clone(), self.response.delay_steps[1]).collect();
+        self.engine.forward();
         self.publish()
     }
 
@@ -204,6 +293,10 @@ impl NativeSimulation {
             .min(self.target_history.len() - 1);
         self.targets
             .clone_from(&self.target_history[self.target_history.len() - 1 - lag]);
+        if self.recent_applied_targets.len() == 4 {
+            self.recent_applied_targets.pop_front();
+        }
+        self.recent_applied_targets.push_back(self.targets.clone());
         let p = &self.profile;
         let vin = (p.vin
             - self.voltage_drop_gain * self.previous_torque.iter().map(|v| v.abs()).sum::<f64>())
@@ -308,11 +401,20 @@ impl NativeSimulation {
             motor_torques: self.previous_torque.clone(),
             friction_budgets: self.friction.clone(),
             effective_voltage: self.effective_voltage,
+            recent_applied_targets: self.recent_applied_targets.iter().cloned().collect(),
         };
         self.snapshot
             .lock()
             .map_err(|_| failure("simulation snapshot poisoned"))?
             .state = Some(state);
+        Ok(())
+    }
+
+    pub(super) fn publish_contact_map(&self) -> Result<(), ServoError> {
+        self.snapshot
+            .lock()
+            .map_err(|_| failure("simulation snapshot poisoned"))?
+            .floor_and_feet = self.engine.floor_and_feet();
         Ok(())
     }
 }

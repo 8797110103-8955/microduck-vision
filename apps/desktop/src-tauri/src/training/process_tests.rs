@@ -118,6 +118,7 @@ fn a_progress_reader_keeps_its_snapshot_across_updates() {
                 command_encoding: None,
             },
             servo_profile: crate::types::ServoModelKey::Hd1910,
+            model_kind: Some(crate::types::ModelKindKey::Hd1910),
             recipe: "RL".into(),
             teacher_motion_provenance: "local".into(),
         },

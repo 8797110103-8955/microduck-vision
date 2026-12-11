@@ -242,6 +242,52 @@ pub struct RoundSummary {
     pub record: RoundRecord,
     pub progress: Option<TrainingProgress>,
     pub checkpoints: Vec<Checkpoint>,
+    pub preview_model_kind: Option<ModelKindKey>,
+    pub preview_starts: Vec<CheckpointStart>,
+    pub preview_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TrainingSources {
+    pub target_model_kind: ModelKindKey,
+    pub recordings: Vec<TrainingRecordingModel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TrainingRecordingModel {
+    pub id: String,
+    pub model_kinds: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CombinedTrainingSource {
+    pub version: u32,
+    pub id: String,
+    pub name: String,
+    pub model_kind: ModelKindKey,
+    pub recordings: Vec<TrainingRecordingSource>,
+    pub preview_starts: Vec<CheckpointStart>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub training_groups: Vec<TrainingStartGroup>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TrainingStartGroup {
+    pub id: String,
+    pub weight: f64,
+    pub starts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TrainingRecordingSource {
+    pub role: String,
+    pub recording_id: String,
+    pub mcap_sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -298,6 +344,7 @@ pub struct TrainingRunMetadata {
     pub policy_id: Option<String>,
     pub policy_layout: TrainingPolicyLayout,
     pub servo_profile: ServoModelKey,
+    pub model_kind: Option<ModelKindKey>,
     pub recipe: String,
     pub teacher_motion_provenance: String,
 }
@@ -355,6 +402,8 @@ pub struct TrainingPreviewInput {
     pub virtual_machine_id: String,
     #[serde(default)]
     pub steps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -390,6 +439,13 @@ pub struct TrainingPreview {
     pub scene: SceneInfo,
     pub sample_interval_ms: u32,
     pub frames: Vec<TrainingFrame>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckpointStart {
+    pub id: String,
+    pub label: String,
 }
 
 #[derive(Debug, Clone, Deserialize, specta::Type)]

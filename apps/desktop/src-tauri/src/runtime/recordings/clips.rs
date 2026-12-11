@@ -384,26 +384,29 @@ fn catalog(
             if !entry.file_type().is_ok_and(|ty| ty.is_dir()) {
                 continue;
             }
-            let name = entry.file_name();
-            if name
-                .to_str()
-                .and_then(|name| name.strip_prefix("clip-"))
-                .and_then(|uuid| uuid::Uuid::parse_str(uuid).ok())
-                .is_none()
-            {
+            let entry_name = entry.file_name();
+            let Some(name) = entry_name.to_str().filter(|name| {
+                name.as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                    && name.chars().all(super::is_id_character)
+            }) else {
                 continue;
-            }
+            };
             let directory = entry.path().canonicalize().map_err(|e| e.to_string())?;
             if !directory.starts_with(&root) {
                 continue;
             }
-            let bytes =
-                fs::read(directory.join("source-context.json")).map_err(|e| e.to_string())?;
+            let bytes = match fs::read(directory.join("source-context.json")) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.to_string()),
+            };
             let manifest: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
             let clip: RecordingClip =
                 serde_json::from_value(manifest["clip"].clone()).map_err(|e| e.to_string())?;
             if manifest["format_version"] != 1
-                || clip.id.as_str() != name.to_string_lossy()
+                || clip.id != name
                 || recording.file_name().and_then(|id| id.to_str())
                     != Some(clip.recording_id.as_str())
             {
@@ -427,15 +430,46 @@ pub(crate) fn list(
 }
 
 pub(crate) fn resolve(config: Option<&Path>, id: &str) -> Result<(PathBuf, RecordingClip), String> {
-    catalog(config, None)?
+    let mut matches = catalog(config, None)?
         .into_iter()
-        .find(|(_, clip)| clip.id == id)
-        .ok_or_else(|| "找不到轨迹片段".into())
+        .filter(|(_, clip)| clip.id == id);
+    let clip = matches.next().ok_or("找不到轨迹片段")?;
+    if matches.next().is_some() {
+        return Err("轨迹片段 ID 重复".into());
+    }
+    Ok(clip)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_resolves_a_clip_with_its_preserved_archive_id() {
+        let config = crate::platform::helpers::test_directory()
+            .join(format!("clip-archive-{}", uuid::Uuid::new_v4()))
+            .join("config");
+        let id = "motion-archived";
+        let recording_id = "fixture-recording";
+        let directory = super::super::recording_path(Some(&config), recording_id)
+            .unwrap()
+            .join("clips")
+            .join(id);
+        fs::create_dir_all(&directory).unwrap();
+        let context = json!({
+            "format_version": 1,
+            "clip": {
+                "id": id, "name": "Restored clip", "recording_id": recording_id,
+                "body_id": "official", "model_kind": "xl330", "control_s": 0.02,
+                "frames": 12, "duration_s": 0.22,
+            }
+        });
+        fs::write(directory.join("source-context.json"), context.to_string()).unwrap();
+        assert_eq!(list(Some(&config), None).unwrap()[0].id, id);
+        let (resolved, clip) = resolve(Some(&config), id).unwrap();
+        assert_eq!(resolved, directory.canonicalize().unwrap());
+        assert_eq!(clip.recording_id, recording_id);
+    }
 
     #[test]
     #[ignore = "requires a local XL330 recording"]

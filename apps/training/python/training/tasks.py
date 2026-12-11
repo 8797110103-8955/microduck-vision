@@ -9,6 +9,7 @@ from importlib import import_module
 
 _PROVIDERS = {
     "Microduck-DeepMimic-Velstand-Flat-v1": ("deepmimic", "register_tasks"),
+    "Microduck-Eureka-StandUp-Flat-v1": ("eureka", "register"),
 }
 
 
@@ -47,14 +48,31 @@ def registered_tasks():
     return sorted(list_tasks())
 
 
+def desktop_tasks():
+    registered = set(registered_tasks())
+    tasks = []
+    for task_id, (package, _) in _PROVIDERS.items():
+        if task_id not in registered:
+            continue
+        presentation = getattr(import_module(f"{package}.task"), "DESKTOP", None)
+        if presentation is not None:
+            tasks.append({"taskId": task_id, **presentation})
+    return tasks
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--task")
+    query = parser.add_mutually_exclusive_group()
+    query.add_argument("--task")
+    query.add_argument("--desktop", action="store_true")
     args = parser.parse_args()
     # Imports may log to stdout; reserve stdout for the Rust JSON protocol.
     with redirect_stdout(sys.stderr):
         try:
-            result = task_configuration(args.task) if args.task else registered_tasks()
+            if args.desktop:
+                result = desktop_tasks()
+            else:
+                result = task_configuration(args.task) if args.task else registered_tasks()
         except KeyError as error:
             parser.error(error.args[0])
     print(json.dumps(result, allow_nan=False))

@@ -40,7 +40,7 @@ enum Command {
         #[arg(long)]
         task: Option<String>,
     },
-    /// Train DeepMimic on a configured virtual machine.
+    /// Train an application task on a configured virtual machine.
     Train(TrainArgs),
     /// Serve native recording data to a Python training provider.
     #[command(hide = true)]
@@ -69,6 +69,18 @@ enum Command {
             value_parser = clap::value_parser!(u32).range(1..=i64::from(preview::MAX_STEPS))
         )]
         steps: Option<u32>,
+        /// JSON containing a projected recorded initial state and the training task description.
+        #[arg(long)]
+        recorded_start: Option<PathBuf>,
+        /// Initial pose ID registered in the round's combined data source.
+        #[arg(long, conflicts_with = "recorded_start")]
+        start_id: Option<String>,
+        /// Replay a JSON array of 14-channel actions from a recorded start.
+        #[arg(long)]
+        actions: Option<PathBuf>,
+        /// Replay a recorded start into a cached walking policy using a JSON switch plan.
+        #[arg(long, requires = "start_id", conflicts_with = "actions")]
+        startup_walk: Option<PathBuf>,
     },
 }
 
@@ -78,11 +90,14 @@ struct TrainArgs {
     #[arg(long)]
     machine: String,
     /// ID of the recording clip used as the DeepMimic reference.
-    #[arg(long, required_unless_present = "recording", conflicts_with = "recording")]
+    #[arg(long, required_unless_present_any = ["recording", "eureka_source"], conflicts_with = "recording")]
     clip: Option<String>,
     /// ID of a complete recording. Python chooses a usable reference interval.
     #[arg(long)]
     recording: Option<String>,
+    /// Run Eureka with a Python data provider.
+    #[arg(long, conflicts_with_all = ["clip", "recording", "baseline", "plan", "teacher_onnx"])]
+    eureka_source: Option<PathBuf>,
     #[arg(long)]
     experiment_id: Option<String>,
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
@@ -160,6 +175,31 @@ impl TrainArgs {
                     checkpoint,
                     reset_normalization: self.reset_normalization,
                 });
+        if let Some(source) = self.eureka_source {
+            let source = source.to_str().ok_or("Eureka provider path is not valid Unicode")?;
+            let mut args = microduck_training::launch::task_arguments(
+                crate::training::rounds::EUREKA_TASK,
+                ["--eureka-source".into(), source.into()],
+            );
+            for (flag, value) in [("--seed", self.seed), ("--num-envs", self.num_envs), ("--iterations", self.iterations)] {
+                if let Some(value) = value {
+                    args.extend([flag.into(), value.to_string()]);
+                }
+            }
+            return Ok((TrainingStartInput {
+                initialization,
+                replace_existing_experiment: false,
+                program: "uv".into(),
+                args,
+                virtual_machine_id: self.machine,
+                policy_id: None,
+                experiment_id: self.experiment_id,
+                recipe: "eureka".into(),
+                teacher_motion_provenance: format!("python-source:{source}"),
+                dataset_path: None,
+                deepmimic: None,
+            }, None));
+        }
         let options = TrainingOptions {
             clip_id: self.clip,
             recording_id: self.recording,
@@ -248,14 +288,22 @@ fn run_flags(cli: Cli) -> Result<(), String> {
             run_id,
             checkpoint,
             steps,
-        } => preview::run_cli(
+            recorded_start,
+            start_id,
+            actions,
+            startup_walk,
+        } => preview::run_cli_with_start(
             &config,
             &TrainingPreviewInput {
                 run_id,
                 checkpoint_id: checkpoint,
                 virtual_machine_id: machine,
                 steps,
+                start_id,
             },
+            recorded_start,
+            actions,
+            startup_walk,
         ),
     }
 }

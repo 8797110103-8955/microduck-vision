@@ -311,3 +311,8 @@ class HistoryBamActuator(TargetHistoryActuator, ResolvedBamActuator):
 class HistoryBamCfg(ResolvedBamCfg):
     def build(self, entity, target_ids, target_names):
         return HistoryBamActuator(self, entity, target_ids, target_names)
+
+
+def history_actuator(actuator):
+    cfg_type = HistoryBacklashCfg if isinstance(actuator, ResolvedBacklashCfg) else HistoryBamCfg
+    return cfg_type(**{field.name: getattr(actuator, field.name) for field in fields(actuator) if field.init})

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use duck_body::BodyTemplate;
 use loop_body::{BackendDescriptor, BackendKind, BackendRegistry};
 
-use super::mujoco::NativeSimulation;
+use super::mujoco::{NativeSimulation, SimulationInitialState};
 use super::snapshot::SnapshotHandle;
 use crate::models::assets::OfficialAssets;
 use crate::models::profile::BodyExecutionProfile;
@@ -17,6 +17,17 @@ pub fn register_simulation(
     template: BodyTemplate,
     profile: BodyExecutionProfile,
     contract: String,
+) -> Result<SnapshotHandle, String> {
+    register_simulation_at(registry, machine_id, template, profile, contract, None)
+}
+
+pub fn register_simulation_at(
+    registry: &mut BackendRegistry,
+    machine_id: &str,
+    template: BodyTemplate,
+    profile: BodyExecutionProfile,
+    contract: String,
+    initial: Option<SimulationInitialState>,
 ) -> Result<SnapshotHandle, String> {
     let snapshot = SnapshotHandle::default();
     let factory_snapshot = Arc::clone(&snapshot);
@@ -37,12 +48,16 @@ pub fn register_simulation(
                 contract,
             },
             move || {
-                let simulation = NativeSimulation::open(
+                let mut simulation = NativeSimulation::open(
                     &template,
                     &profile,
                     &OfficialAssets::Embedded,
                     Arc::clone(&factory_snapshot),
                 )?;
+                if let Some(initial) = &initial {
+                    simulation.restore_initial(initial)?;
+                    simulation.publish_contact_map()?;
+                }
                 Ok(Box::new(simulation))
             },
         )

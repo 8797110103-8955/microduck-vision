@@ -85,6 +85,7 @@ pub(crate) fn command_builder<R: tauri::Runtime>() -> Builder<R> {
             policy::policy_open_folder,
             training::training_start,
             training::training_tasks,
+            training::training_task_sources,
             training::training_rounds,
             training::training_publication_targets,
             training::training_publish,

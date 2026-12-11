@@ -6,9 +6,13 @@ from pathlib import Path
 from .motion import ReferenceMotion
 from .recipe import resolved_recipe
 from .reset import validate_history
-from .task import add_options
+from .task import add_options, make_env_cfg
 
 ALGORITHM = "deepmimic.masked_ppo:MaskedPPO"
+
+
+def target_environment(model):
+    return make_env_cfg(model) if model != "xl330" else None
 
 
 def validate_options(args):
@@ -42,6 +46,7 @@ def bind(args, cfg, description, context):
             selected = args.deepmimic_recording or args.deepmimic_clip
             raise ValueError(f"Cannot prepare DeepMimic reference from {selected}: {error}") from error
     return TrainingBinding(cfg, bundle, description,
+                           target_model=context.target_model,
                            expected_hash=args.deepmimic_manifest_sha256,
                            baseline=args.deepmimic_baseline,
                            plan=args.deepmimic_plan if args.deepmimic_plan is not None else args.deepmimic_inline_plan)
@@ -107,7 +112,7 @@ def write_recipe(cfg, profile, run_dir):
 
 
 class TrainingBinding:
-    def __init__(self, cfg, bundle, description, *, expected_hash=None, baseline=False, plan=None):
+    def __init__(self, cfg, bundle, description, *, target_model="xl330", expected_hash=None, baseline=False, plan=None):
         from training.runtime import describe_value
 
         if baseline and plan is not None:
@@ -117,13 +122,12 @@ class TrainingBinding:
         if expected_hash is not None and expected_hash != self.motion.manifest_sha256:
             raise ValueError("DeepMimic bundle manifest changed after selection")
         body = manifest["body"]
-        if (body["model_kind"] != "xl330" or body["robot_xml"] != description["robot_xml"]
-                or body["robot_sha256"] != description["robot_sha256"]
-                or not description["requires_backlash"]
-                or manifest["timing"]["control_s"] != description["periods"]["control_s"]
+        if (manifest["timing"]["control_s"] != description["periods"]["control_s"]
                 or manifest["timing"]["physics_s"] != description["periods"]["physics_s"]
                 or manifest["joint_names"] != [joint for joint in description["robot_joints"] if joint is not None]):
-            raise ValueError("DeepMimic bundle body, periods or joint order does not match the task")
+            raise ValueError("DeepMimic reference timing or joint order does not match the task")
+        self.remap_actions = body["model_kind"] != target_model or body["robot_sha256"] != description["robot_sha256"]
+        self.recording_models = {manifest["source"]["recording_id"]: [body["model_kind"]]}
         self.recipe = resolved_recipe(cfg)
         self.method = "ppo-baseline" if baseline else "deepmimic"
         if baseline:
@@ -163,11 +167,6 @@ class TrainingBinding:
         return {"algorithm": ALGORITHM, "save_interval": self.save_interval}
 
     def round_reference(self, cfg, profile, run_dir):
-        body = self.motion.manifest["body"]
-        if (profile.model_kind != "xl330" or any(
-            body[key] != profile.execution["body"][key] for key in ("id", "version", "source_hash")
-        )):
-            raise ValueError("DeepMimic source and target body identities differ")
         cfg.agent.save_interval = self.save_interval
         return {
             "method": self.method,
@@ -188,7 +187,7 @@ class TrainingBinding:
         if self.walking is not None and self.walking.inline_source is not None:
             (run_dir / "walking-plan.json").write_bytes(self.walking.inline_source)
         install_reference(cfg, self.snapshot["bundle_directory"], run_dir, recipe=self.recipe,
-                          expected_hash=self.motion.manifest_sha256)
+                          expected_hash=self.motion.manifest_sha256, remap_actions=self.remap_actions)
         write_recipe(cfg, profile, run_dir)
         metadata = {
             **self.snapshot,

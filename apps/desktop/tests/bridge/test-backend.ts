@@ -1,4 +1,4 @@
-import { taskConfiguration } from "../fixtures/taskConfiguration.fixture";
+import { desktopTasks, taskConfiguration } from "../fixtures/taskConfiguration.fixture";
 import type {
   ActionRecord,
   DetectedPhysicalMachine,
@@ -212,7 +212,9 @@ export class TestBackend {
       case "recording_clips":
         return [];
       case "training_tasks":
-        return ["Mjlab-Velocity-Flat-MicroDuck", "Microduck-DeepMimic-Velstand-Flat-v1"];
+        return desktopTasks;
+      case "training_task_sources":
+        return null;
       case "training_task_configuration":
         return taskConfiguration(stringValue(payloadRecord(payload).taskId, "taskId"));
       case "recording_list":

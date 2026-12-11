@@ -1,4 +1,4 @@
-"""Product task provider for recorded XL330 groundcontact/backlash motion."""
+"""Product task provider for recorded groundcontact motion."""
 
 from copy import deepcopy
 from functools import cache
@@ -8,12 +8,20 @@ from training.parameters import option
 from .recipe import default_recipe
 
 TASK_ID = "Microduck-DeepMimic-Velstand-Flat-v1"
+DESKTOP = {
+    "label": "DeepMimic · 行走模仿",
+    "source": {"kind": "recording", "label": "奖励来源", "nameSuffix": "-deepmimic"},
+    "recipe": "deepmimic",
+    "experimentPrefix": "deepmimic",
+    "baseline": {"recipe": "ppo-baseline", "label": "PPO 基线"},
+    "recordedPreview": False,
+}
 
 
-def make_env_cfg():
+def make_env_cfg(target_model="xl330"):
     from mjlab.envs import mdp
     from mjlab.managers import EventTermCfg, TerminationTermCfg
-    from mjlab_microduck.robot.microduck_constants import MICRODUCK_BACKLASH_ROBOT_CFG
+    from mjlab_microduck.robot.microduck_constants import MICRODUCK_BACKLASH_ROBOT_CFG, MICRODUCK_STANDUP_ROBOT_CFG
     from mjlab_microduck.tasks import mdp as duck_mdp
     from mjlab_microduck.tasks.backlash import make_backlash_variant
     from mjlab_microduck.tasks.microduck_velocity_env_cfg import make_microduck_velocity_env_cfg
@@ -42,7 +50,10 @@ def make_env_cfg():
         "nan_state": TerminationTermCfg(func=duck_mdp.robot_state_is_nan,
             params={"sensor_names": ("feet_ground_contact",)}),
     }
-    cfg = make_backlash_variant(cfg, deepcopy(MICRODUCK_BACKLASH_ROBOT_CFG))
+    if target_model == "xl330":
+        cfg = make_backlash_variant(cfg, deepcopy(MICRODUCK_BACKLASH_ROBOT_CFG))
+    else:
+        cfg.scene.entities["robot"] = deepcopy(MICRODUCK_STANDUP_ROBOT_CFG)
     # The pinned robot's InitialStateCfg leaves root z at zero; its normal
     # walking reset_base event supplies the standing height. We replaced that
     # event, so the ordinary reset must supply an explicit above-ground pose.

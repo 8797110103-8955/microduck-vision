@@ -34,6 +34,7 @@ const POLICY_SCHEMA_VERSION: u32 = 2;
 const MODEL_API: u32 = 1;
 const WALK_ROBOT: &str = "robot_walk.xml";
 const BACKLASH_ROBOT: &str = "robot_groundcontact_backlash.xml";
+const GROUND_ROBOT: &str = "robot_groundcontact.xml";
 
 #[derive(Debug, Clone)]
 pub(crate) struct TrainingPolicy {
@@ -48,6 +49,16 @@ impl TrainingPolicy {
         matches!(&self.origin, PolicyOrigin::Rl { robot_xml, .. } if robot_xml == BACKLASH_ROBOT)
     }
 
+    pub(crate) fn requires_recorded_start(&self) -> bool {
+        self.source["task"].as_str().is_some_and(|task| {
+            task == super::rounds::EUREKA_TASK
+                || (self.is_plain_ground_robot() && task != microduck_training::deepmimic::TASK_ID)
+        })
+    }
+
+    pub(crate) fn is_plain_ground_robot(&self) -> bool {
+        self.source["robot_xml"] == GROUND_ROBOT
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -398,6 +409,9 @@ pub(super) fn publish(
     let file = published_model_name(name)?;
     let bytes = fs::read(&selection.path).map_err(|error| error.to_string())?;
     let training = selection.training.ok_or("候选策略缺少合同")?;
+    if training.requires_recorded_start() {
+        return Err("该起立策略需要从录制初态回放".into());
+    }
     if format!("{:x}", Sha256::digest(&bytes)) != training.sha256 {
         return Err("ONNX 摘要无效".into());
     }
@@ -586,6 +600,7 @@ fn write_publication(
 }
 
 pub(crate) fn resolve(
+    round: &Path,
     snapshot: &Path,
     id: String,
     body: &BodyProfile,
@@ -637,7 +652,8 @@ pub(crate) fn resolve(
         .try_into()
         .map_err(|_| "训练模型必须有一个输出")?;
     descriptor.id = id;
-    resolve_selection(
+    let eureka = source["task"] == super::rounds::EUREKA_TASK;
+    let mut selection = resolve_selection(
         path,
         descriptor,
         body,
@@ -652,7 +668,43 @@ pub(crate) fn resolve(
             },
             source,
         },
-    )
+    )?;
+    if eureka {
+        selection.command = eureka_run_command(round, selection.command)?;
+    }
+    Ok(selection)
+}
+
+fn eureka_run_command(
+    round: &Path,
+    exported: Option<PolicyCommand>,
+) -> Result<Option<PolicyCommand>, String> {
+    #[derive(Deserialize)]
+    struct RunCommand {
+        startup_forward_m_s: Option<f64>,
+    }
+
+    let bytes = match fs::read(round.join("reward-config.json")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(exported),
+        Err(error) => return Err(format!("读取 Eureka 运行速度失败：{error}")),
+    };
+    let saved: RunCommand = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Eureka 运行速度无效：{error}"))?;
+    if saved.startup_forward_m_s.is_some_and(|speed| !speed.is_finite() || speed <= 0.0) {
+        return Err("Eureka 运行速度必须为正的有限值".into());
+    }
+    let default_twist = saved.startup_forward_m_s.map(|speed| [speed, 0.0, 0.0]);
+    if let Some(command) = exported {
+        if command.default_twist != default_twist {
+            return Err("ONNX 默认速度与 Eureka 本轮参数不一致".into());
+        }
+        return Ok(Some(command));
+    }
+    Ok(default_twist.map(|twist| PolicyCommand {
+        default_twist: Some(twist),
+        ..PolicyCommand::default()
+    }))
 }
 
 fn resolve_selection(
@@ -703,7 +755,7 @@ fn resolve_selection(
 }
 
 fn validate_robot(xml: &str, sha256: &str) -> Result<(), String> {
-    if !matches!(xml, WALK_ROBOT | BACKLASH_ROBOT) {
+    if !matches!(xml, WALK_ROBOT | BACKLASH_ROBOT | GROUND_ROBOT) {
         return Err("桌面预览需要支持的机器人模型".into());
     }
     let bytes = OfficialAssets::Embedded
@@ -719,7 +771,7 @@ fn published_origin(robot_sha256: Option<String>) -> Result<PolicyOrigin, String
     let Some(robot_sha256) = robot_sha256 else {
         return Ok(PolicyOrigin::Teacher);
     };
-    let robot_xml = [WALK_ROBOT, BACKLASH_ROBOT]
+    let robot_xml = [WALK_ROBOT, BACKLASH_ROBOT, GROUND_ROBOT]
         .into_iter()
         .find(|xml| validate_robot(xml, &robot_sha256).is_ok())
         .ok_or("发布策略的机器人摘要与当前 pinned 资源不匹配")?;
@@ -790,6 +842,14 @@ impl RlContract {
             return Err("训练产物的身体标识或规范槽位不匹配".into());
         }
         let backlash = self.robot_xml == BACKLASH_ROBOT;
+        if self.robot_xml == GROUND_ROBOT
+            && (!matches!(self.model_kind, ModelKindKey::Hd1910 | ModelKindKey::Hd1910Compatible)
+                || self.domain_randomization
+                || self.encoder_through_backlash != Some(false)
+                || self.joint_velocity_delay_ticks != Some(1))
+        {
+            return Err("非回差地面模型需要 HD1910 训练配置、无域随机化和单步速度延迟".into());
+        }
         if (self.control_s - 0.02).abs() > 1e-9
             || self.task_id.trim().is_empty()
             || !digest_is_valid(&self.execution_fingerprint)
@@ -900,6 +960,19 @@ impl RlContract {
         let backlash = self.robot_xml == BACKLASH_ROBOT;
         for (term, (name, mut func, mut delay)) in terms.iter().zip(WALK_TERMS) {
             let cfg = &term["configuration"];
+            if self.robot_xml == GROUND_ROBOT
+                && matches!(name, "base_ang_vel" | "projected_gravity")
+            {
+                delay = [0, 0];
+                if self.task_id == super::rounds::EUREKA_TASK
+                    || self.task_id == microduck_training::deepmimic::TASK_ID
+                {
+                    func = match name {
+                        "base_ang_vel" => "mjlab.envs.mdp.observations.base_ang_vel",
+                        _ => "mjlab.envs.mdp.observations.projected_gravity",
+                    };
+                }
+            }
             if backlash {
                 match name {
                     "base_ang_vel" => {
@@ -991,6 +1064,23 @@ mod tests {
         machines::body_catalog,
         policy::{TRAINED_POLICIES, catalog, policy_directory},
     };
+
+    #[test]
+    fn eureka_uses_the_saved_run_command_and_checks_the_export_against_it() {
+        let run = crate::platform::helpers::test_directory().join(format!("eureka-command-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&run).unwrap();
+        let reward = run.join("reward-config.json");
+        fs::write(&reward, r#"{"startup_forward_m_s":0.25}"#).unwrap();
+        let command = eureka_run_command(&run, None).unwrap().unwrap();
+        assert_eq!(command.default_twist, Some([0.25, 0.0, 0.0]));
+        assert!(command.idle.is_none());
+        assert!(eureka_run_command(&run, Some(command.clone())).is_ok());
+        fs::write(&reward, "{}").unwrap();
+        assert!(eureka_run_command(&run, None).unwrap().is_none());
+        assert!(eureka_run_command(&run, Some(command)).is_err());
+        fs::remove_file(reward).unwrap();
+        fs::remove_dir(run).unwrap();
+    }
 
     #[test]
     fn publication_name_is_a_portable_onnx_filename() {

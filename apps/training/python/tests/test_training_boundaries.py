@@ -29,7 +29,7 @@ class TrainingBoundaryTests(unittest.TestCase):
                 imports = [alias.name for alias in node.names] if isinstance(node, ast.Import) else (
                     [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
                 for name in imports:
-                    self.assertFalse(name == "train" or name.startswith("deepmimic"), (path, name))
+                    self.assertFalse(name == "train" or name.startswith(("deepmimic", "eureka")), (path, name))
                 if path.name == "body.py" and isinstance(node, (ast.If, ast.Match)):
                     expression = node.test if isinstance(node, ast.If) else node.subject
                     self.assertNotIn("model_kind", ast.unparse(expression))
@@ -63,7 +63,7 @@ import sys
 attempted = []
 class Guard(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.startswith("deepmimic"):
+        if fullname.startswith(("deepmimic", "eureka")):
             attempted.append(fullname)
             raise RuntimeError("ordinary training must not load DeepMimic")
 sys.meta_path.insert(0, Guard())
@@ -80,7 +80,10 @@ assert not any(name.startswith("deepmimic") for name in sys.modules)
                                 capture_output=True, text=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stderr)
         listed = json.loads(result.stdout)
-        for task_id, allowed in (("Microduck-DeepMimic-Velstand-Flat-v1", "deepmimic"),):
+        for task_id, allowed, other in (
+            ("Microduck-DeepMimic-Velstand-Flat-v1", "deepmimic", "eureka"),
+            ("Microduck-Eureka-StandUp-Flat-v1", "eureka", "deepmimic"),
+        ):
             self.assertEqual(listed.count(task_id), 1)
             self.run_isolated(f'''
 import sys
@@ -88,6 +91,7 @@ from training.tasks import task_configuration
 assert task_configuration({task_id!r})["taskId"] == {task_id!r}
 assert {allowed!r} + ".task" in sys.modules
 assert {allowed!r} + ".run" not in sys.modules
+assert not any(name.startswith({other!r}) for name in sys.modules)
 ''')
 
     def test_rejects_a_task_registered_by_another_provider(self):
@@ -96,7 +100,7 @@ from training.tasks import register_application_tasks
 register_application_tasks("Mjlab-Velocity-Flat-MicroDuck")
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, register_mjlab_task
 official = "Mjlab-Velocity-Flat-MicroDuck"
-for task in ("Microduck-DeepMimic-Velstand-Flat-v1",):
+for task in ("Microduck-DeepMimic-Velstand-Flat-v1", "Microduck-Eureka-StandUp-Flat-v1"):
     register_mjlab_task(task, load_env_cfg(official), load_env_cfg(official, play=True), load_rl_cfg(official))
     try:
         register_application_tasks(task)

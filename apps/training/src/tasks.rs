@@ -31,6 +31,45 @@ pub struct TaskParameter {
     pub maximum: Option<f64>,
     pub choices: Vec<String>,
     pub help: Option<String>,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum TaskSource {
+    Recording {
+        label: String,
+        name_suffix: Option<String>,
+    },
+    Script {
+        label: String,
+        parameter_key: String,
+        placeholder: String,
+        storage_key: String,
+    },
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskBaseline {
+    pub recipe: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopTrainingTask {
+    pub task_id: String,
+    pub label: String,
+    pub source: TaskSource,
+    pub experiment_prefix: String,
+    pub recipe: String,
+    pub baseline: Option<TaskBaseline>,
+    pub recorded_preview: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]

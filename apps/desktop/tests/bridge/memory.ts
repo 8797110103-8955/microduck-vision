@@ -793,6 +793,7 @@ export class MemoryBackend {
         commandEncoding: policy?.command?.encoding ?? null,
       },
       servoProfile: "hd1910",
+      modelKind: null,
       recipe: input.recipe.trim(),
       teacherMotionProvenance: input.teacherMotionProvenance.trim(),
     };

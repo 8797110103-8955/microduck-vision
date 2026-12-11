@@ -9,20 +9,22 @@ use crate::runtime::policy::inference::{
     MicroDuckPolicyRunner, PolicyConfig, PolicyDescriptor, PreparedPolicy,
 };
 use crate::runtime::scene::WorldCoordinates;
-use crate::runtime::session::contract::register_simulation;
+use crate::runtime::session::contract::simulation_contract;
 use crate::runtime::session::contract::{PhysicalExecutionSources, ResolvedContract};
 use crate::types::{
     LoopPhase, LoopStatus, PolicyCommand, PreviewInput, SimulationParameters, WorldState,
 };
 use duck_body::BodyTemplate;
-use duck_control::obs::Command;
+use duck_control::obs::{ACTION_LEN, Command};
 use loop_body::{
     BodyRuntimeView, Calibration, JointCalibration, LoopAction, LoopBinding, LoopConfig,
     LoopPhase as BodyLoopPhase, ServoBinding,
 };
 use microduck_body_runtime::{
-    BodyExecutionProfile, Selection, models::profile::ActuatorResponse, simulation::SnapshotHandle,
-    simulation::mujoco::runtime_version,
+    BodyExecutionProfile, Selection,
+    models::profile::ActuatorResponse,
+    simulation::SnapshotHandle,
+    simulation::mujoco::{SimulationInitialState, runtime_version},
 };
 
 const PERIOD: Duration = Duration::from_millis(20);
@@ -52,10 +54,10 @@ pub(crate) struct PolicyCache<'a> {
 }
 
 #[derive(Clone)]
-struct PreparedActivation {
+pub(crate) struct PreparedActivation {
     selection: PreviewPolicySelection,
     runtime: PreparedPolicy,
-    sha256: String,
+    pub(crate) sha256: String,
 }
 
 pub(crate) struct PolicyExecution {
@@ -101,6 +103,33 @@ impl PolicyExecution {
             .map(|body| body.profile.execution_fingerprint.as_str())
     }
 
+    pub(crate) fn simulation_contact_map(&self) -> Option<(i32, [i32; 2])> {
+        self.simulation_body.as_ref()?.snapshot.lock().ok()?.floor_and_feet
+    }
+
+    pub(crate) fn simulation_applied_target_history(&self) -> Option<Vec<f64>> {
+        let snapshot = self.simulation_body.as_ref()?.snapshot.lock().ok()?;
+        Some(
+            snapshot.state.as_ref()?.recent_applied_targets.iter()
+                .flat_map(|targets| targets.iter().enumerate().filter_map(|(slot, value)| {
+                    (slot != duck_control::model::MOUTH_INDEX).then_some(*value)
+                }))
+                .collect(),
+        )
+    }
+
+    pub(crate) fn handoff_in_simulation(&mut self, prepared: PreparedActivation) -> Result<(), String> {
+        let history = {
+            let body = self.simulation_body.as_ref().ok_or("切换探测需要原生模拟机")?;
+            let snapshot = body.snapshot.lock().map_err(|error| error.to_string())?;
+            snapshot.state.as_ref().and_then(|state| state.recent_applied_targets.last()).cloned()
+        };
+        self.activate_prepared_at_targets(prepared, history.as_deref())?;
+        self.control_paused = false;
+        self.ensure_driving();
+        Ok(())
+    }
+
     pub(crate) fn recording_metadata(&self) -> serde_json::Value {
         let policy = self.active_policy.as_ref();
         let mut metadata = serde_json::json!({
@@ -134,8 +163,30 @@ impl PolicyExecution {
         registry: &mut loop_body::BackendRegistry,
         template: &BodyTemplate,
     ) -> Result<Self, String> {
+        let profile =
+            crate::runtime::adapters::simulation::resolve(selection, &simulation, template)?;
+        Self::open_simulation(
+            profile,
+            None,
+            cache,
+            machine_id,
+            machine_name,
+            registry,
+            template,
+        )
+    }
+
+    pub(crate) fn open_simulation(
+        execution: BodyExecutionProfile,
+        initial: Option<SimulationInitialState>,
+        cache: PolicyCache<'_>,
+        machine_id: &str,
+        machine_name: &str,
+        registry: &mut loop_body::BackendRegistry,
+        template: &BodyTemplate,
+    ) -> Result<Self, String> {
         let config_dir = cache.config_dir;
-        let model = selection.servo_model;
+        let model = execution.model_kind.servo_model();
         let binding_summary = template
             .actuators
             .iter()
@@ -168,8 +219,15 @@ impl PolicyExecution {
                     .collect(),
             },
         };
-        let (snapshot, resolved_contract, execution) =
-            register_simulation(registry, machine_id, selection, &simulation, template)?;
+        let resolved_contract = simulation_contract(&execution)?;
+        let snapshot = microduck_body_runtime::simulation::register_simulation_at(
+            registry,
+            machine_id,
+            template.clone(),
+            execution.clone(),
+            resolved_contract.hash.clone(),
+            initial,
+        )?;
         let actuator = execution
             .simulation
             .as_ref()
@@ -553,6 +611,16 @@ impl PolicyExecution {
     }
 
     pub(crate) fn tick(&mut self) -> Result<LoopStatus, String> {
+        self.tick_with_action(None)
+    }
+
+    pub(crate) fn tick_with_action(
+        &mut self,
+        scripted_action: Option<[f32; ACTION_LEN]>,
+    ) -> Result<LoopStatus, String> {
+        if scripted_action.is_some() && self.simulation_body.is_none() {
+            return Err("动作序列仅适用于原生仿真回放".into());
+        }
         if self.control_paused {
             self.loop_state
                 .sample_body()
@@ -564,9 +632,12 @@ impl PolicyExecution {
             self.ensure_driving();
         }
         self.apply_command();
-        self.loop_state
-            .tick(self.control_period())
-            .map_err(|error| error.to_string())?;
+        let period = self.control_period();
+        match scripted_action {
+            Some(action) => self.loop_state.tick_with_action(period, Some(action)),
+            None => self.loop_state.tick(period),
+        }
+        .map_err(|error| error.to_string())?;
         let has_policy_trace = self.loop_state.policy_trace().is_some();
         self.observe_world(has_policy_trace)?;
         let status = self.status();
@@ -614,7 +685,7 @@ impl PolicyExecution {
         }
     }
 
-    fn prepare_activation(
+    pub(crate) fn prepare_activation(
         &self,
         selection: PreviewPolicySelection,
     ) -> Result<PreparedActivation, String> {
@@ -625,6 +696,18 @@ impl PolicyExecution {
             return Err("当前真机后端无法提供该策略所需的 IMU 反馈".into());
         }
         let runtime = if let Some(training) = &selection.training {
+            if training.source["robot_xml"] == "robot_groundcontact.xml"
+                && training.source["model_kind"] == "hd1910"
+                && !self.simulation_body.as_ref().is_some_and(|body| {
+                    body.profile.model_kind == microduck_body_runtime::ModelKind::Hd1910
+                        && body.profile.simulation.as_ref().is_some_and(|simulation| {
+                            simulation.scenario.robot_xml == "robot_groundcontact.xml"
+                                && !simulation.response.encoder_through_backlash
+                        })
+                })
+            {
+                return Err("HD1910 起立策略需要非 Backlash 地面模型".into());
+            }
             if training.requires_backlash()
                 && !self.simulation_body.as_ref().is_some_and(|body| {
                     body.profile.model_kind
@@ -659,6 +742,14 @@ impl PolicyExecution {
     }
 
     fn activate_prepared(&mut self, prepared: PreparedActivation) -> Result<(), String> {
+        self.activate_prepared_at_targets(prepared, None)
+    }
+
+    fn activate_prepared_at_targets(
+        &mut self,
+        prepared: PreparedActivation,
+        targets: Option<&[f64]>,
+    ) -> Result<(), String> {
         let PreparedActivation {
             selection,
             runtime,
@@ -695,7 +786,7 @@ impl PolicyExecution {
             ],
         );
         self.loop_state
-            .install_policy(runtime)
+            .install_policy_at_targets(runtime, targets)
             .map_err(|error| error.to_string())?;
         if let Some(training) = &selection.training {
             append_control_event(

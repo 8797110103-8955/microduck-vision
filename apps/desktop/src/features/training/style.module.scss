@@ -14,6 +14,38 @@
   overflow: hidden;
 }
 
+.pageStatus {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  padding: 20px 0;
+  color: $muted;
+  text-align: center;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.spinner {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid $border;
+  border-top-color: $muted;
+  border-radius: 50%;
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: spin 0.75s linear infinite;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
 .content {
   display: grid;
   align-content: start;
@@ -102,13 +134,15 @@
   gap: 5px 8px;
 
   > label {
-    grid-row: span 2;
+    grid-column: 1;
+    grid-row: 1 / span 2;
     grid-template-rows: subgrid;
     min-width: 0;
   }
 }
 
 .refreshSource {
+  grid-column: 2;
   grid-row: 2;
   padding: 0 10px;
   border: 1px solid $border;
@@ -118,6 +152,16 @@
 
   &:disabled {
     opacity: 0.5;
+  }
+}
+
+.parameters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 108px), 1fr));
+  gap: 12px;
+
+  > label {
+    min-width: 0;
   }
 }
 

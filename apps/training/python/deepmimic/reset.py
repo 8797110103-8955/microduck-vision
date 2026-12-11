@@ -47,11 +47,12 @@ def sample_reset_frames(count, total_frames, history_frames, settings, generator
 
 
 class ResetController:
-    def __init__(self, state):
+    def __init__(self, state, remap_actions=False):
         self.state, self.env = state, state.env
         self.motion, self.robot, self.recipe = state.motion, state.robot, state.recipe
         self.actuator = self.robot.actuators[0]
         self.term = self.env.action_manager.get_term("joint_pos")
+        self.remap_actions = remap_actions
         self.action_order = [self.motion.joint_names.index(name) for name in self.term.target_names]
         self.history_order = [self.motion.joint_names.index(name) for name in self.actuator.history_target_names]
         self.history_motor_ids = [self.robot.joint_names.index(name) for name in self.actuator.history_target_names]
@@ -75,6 +76,18 @@ class ResetController:
         self.serial = 0
         self.reset_counts = {"reference": 0, "ordinary": 0}
         self.valid_counts = {"reference": 0, "ordinary": 0}
+
+    def action_at(self, ids, frames):
+        order = self.action_order
+        if not self.remap_actions:
+            return self.motion.arrays["teacher_action"][frames][..., order]
+        targets = self.motion.arrays["teacher_applied_targets"][frames][..., order]
+        offset, scale = self.term.offset, self.term.scale
+        if isinstance(offset, torch.Tensor) and offset.ndim > 1:
+            offset = offset[ids] if frames.ndim == 1 else offset[ids, None]
+        if isinstance(scale, torch.Tensor) and scale.ndim > 1:
+            scale = scale[ids] if frames.ndim == 1 else scale[ids, None]
+        return (targets - offset) / scale
 
     def reset(self, env_ids):
         ids = torch.arange(self.env.num_envs, device=self.env.device) if env_ids is None else env_ids
@@ -105,15 +118,23 @@ class ResetController:
             translation[:, :2] += desired[:, :2] - rotate_heading(sample["root_pos"], heading)[:, :2]
             aligned = align_world(sample, heading, translation)
             position, velocity = self.robot.data.joint_pos[reference_ids].clone(), self.robot.data.joint_vel[reference_ids].clone()
-            for key, indices in (("motor", self.state.motor_ids), ("passive", self.state.passive_ids)):
-                position[:, indices], velocity[:, indices] = sample[f"{key}_qpos"], sample[f"{key}_qvel"]
+            if self.state.passive_ids:
+                for key, indices in (("motor", self.state.motor_ids), ("passive", self.state.passive_ids)):
+                    position[:, indices], velocity[:, indices] = sample[f"{key}_qpos"], sample[f"{key}_qvel"]
+            else:
+                indices = self.state.motor_ids
+                limits = self.robot.data.joint_pos_limits[reference_ids][:, indices]
+                output, speed = sample["output_qpos"], sample["output_qvel"]
+                lo, hi = limits.unbind(-1)
+                position[:, indices] = output.clamp(lo, hi)
+                velocity[:, indices] = speed.masked_fill(((output <= lo) & (speed < 0)) | ((output >= hi) & (speed > 0)), 0.0)
             self.robot.write_joint_state_to_sim(position, velocity, env_ids=reference_ids)
             self.robot.write_root_state_to_sim(torch.cat((aligned["root_pos"], aligned["root_quat_wxyz"],
                 aligned["root_lin_vel_world"], aligned["root_ang_vel_world"]), dim=-1), env_ids=reference_ids)
             self.state.clock.reset(reference_ids, self.motion.time[start])
             self.state.heading[reference_ids] = heading
             previous = start[:, None] - torch.arange(3, device=self.env.device)[None, :]
-            self.action_history[reference_ids] = self.motion.arrays["teacher_action"][previous][:, :, self.action_order]
+            self.action_history[reference_ids] = self.action_at(reference_ids, previous)
             prior = history_indices(start, self.max_lag, self.env.cfg.decimation)
             self.applied_history[reference_ids] = self.motion.arrays["teacher_applied_targets"][prior][:, :, self.history_order]
         self.reset_counts["reference"] += int(selected.sum())
@@ -163,7 +184,7 @@ class ResetController:
             reference_ids = ids[self.reference[ids]]
             if len(reference_ids):
                 frames = self.frames[reference_ids]
-                actual[reference_ids] = self.motion.arrays["teacher_action"][frames][:, self.action_order]
+                actual[reference_ids] = self.action_at(reference_ids, frames)
                 self.warmup_targets[reference_ids] = self.motion.arrays["teacher_applied_targets"][frames][:, self.action_order]
         return actual, ids
 
@@ -245,15 +266,15 @@ class ReferenceResetRecorder(RecorderTerm):
         self.stream.close()
 
 
-def install_reset(cfg, motion, run_dir, recipe):
-    from training.body import HistoryBacklashCfg
+def install_reset(cfg, motion, run_dir, recipe, *, remap_actions=False):
+    from training.body import history_actuator
 
     robot = cfg.env.scene.entities["robot"]
     original = robot.articulation.actuators[0]
     history_frames = validate_history(motion, original.delay_max_lag, cfg.env.decimation, recipe)
     if len(cfg.env.actions) != 1 or "joint_pos" not in cfg.env.actions:
         raise ValueError("DeepMimic history requires one joint_pos action group")
-    actuator = HistoryBacklashCfg(**{field.name: getattr(original, field.name) for field in fields(original) if field.init})
+    actuator = history_actuator(original)
     cfg.env.scene.entities["robot"] = replace(robot, articulation=replace(robot.articulation, actuators=(actuator,)))
     action = cfg.env.actions["joint_pos"]
     cfg.env.actions["joint_pos"] = ReferencePositionActionCfg(**{field.name: getattr(action, field.name) for field in fields(action) if field.init})
@@ -269,5 +290,6 @@ def install_reset(cfg, motion, run_dir, recipe):
         "actuator_delay_physics_steps": [original.delay_min_lag, original.delay_max_lag],
         "source_bundle_id": motion.manifest["bundle_id"],
         "source_manifest_sha256": motion.manifest_sha256,
+        "teacher_actions_projected": remap_actions,
         "sampler_seed_rule": "environment_seed + sampler_seed_offset",
     }, indent=2, allow_nan=False), encoding="utf-8")

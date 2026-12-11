@@ -8,7 +8,7 @@ COUNT_MAX = 2**32 - 1
 
 
 def option(parser, flag, kind, *, default=None, value=None, source="request", minimum=None,
-           maximum=None, choices=(), help=None):
+           maximum=None, choices=(), help=None, label=None):
     name = flag.removeprefix("--").replace("-", "_")
     if parser is not None:
         if kind == "boolean":
@@ -19,7 +19,7 @@ def option(parser, flag, kind, *, default=None, value=None, source="request", mi
     return {
         "key": name, "kind": kind, "flag": flag, "defaultValue": default if value is None else value,
         "defaultSource": source, "minimum": minimum, "maximum": maximum, "choices": list(choices),
-        "help": help,
+        "help": help, "label": label,
     }
 
 
@@ -27,11 +27,11 @@ def common_options(parser=None, *, values=None, domain_choices=("on", "off")):
     values = values or {}
     return [
         option(parser, "--num-envs", "integer", value=values.get("num_envs"), source="application",
-               minimum=1, maximum=COUNT_MAX),
+               minimum=1, maximum=COUNT_MAX, label="并行环境数"),
         option(parser, "--iterations", "integer", value=values.get("iterations"), source="task",
-               minimum=1, maximum=COUNT_MAX),
+               minimum=1, maximum=COUNT_MAX, label="迭代数"),
         option(parser, "--seed", "integer", value=values.get("seed"), source="task",
-               minimum=0, maximum=SEED_MAX),
+               minimum=0, maximum=SEED_MAX, label="随机种子"),
         option(parser, "--terrain", "text", value=values.get("terrain"), source="task",
                choices=(values["terrain"],) if values.get("terrain") is not None else ()),
         option(parser, "--domain-randomization", "text", value=values.get("domain_randomization"),
@@ -84,7 +84,7 @@ def registered_options(cfg, method):
         kind = "number" if isinstance(value, float) else "integer" if isinstance(value, int) else "text"
         fields.append({
             "key": key, "kind": kind, "flag": None, "defaultValue": value, "defaultSource": "task",
-            "minimum": None, "maximum": None, "choices": [], "help": None,
+            "minimum": None, "maximum": None, "choices": [], "help": None, "label": None,
         })
     if method is not None:
         fields.extend(method.add_options())

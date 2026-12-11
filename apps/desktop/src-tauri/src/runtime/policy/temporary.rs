@@ -104,7 +104,7 @@ pub(crate) fn add(state: &DesktopState, input: TemporaryOnnxInput) -> Result<Pol
         .map_err(|error| error.to_string())?;
     let id = format!("{PREFIX}{:x}", Sha256::digest(key));
     let body = body_profile(&machine.body_id)?;
-    let mut model = policy_artifacts::resolve(&snapshot, id.clone(), body)?;
+    let mut model = policy_artifacts::resolve(&round, &snapshot, id.clone(), body)?;
     let training = model.training.as_mut().ok_or("训练产物缺少来源")?;
     let bytes = fs::read(&model.path).map_err(|error| error.to_string())?;
     if format!("{:x}", Sha256::digest(&bytes)) != training.sha256 {
@@ -125,7 +125,8 @@ pub(crate) fn add(state: &DesktopState, input: TemporaryOnnxInput) -> Result<Pol
         selected: true,
         size: bytes.len() as u64,
         kind: Some("temporary".into()),
-        slot: Some("walk".into()),
+        slot: (model.command.is_some() || !training.requires_recorded_start())
+            .then(|| "walk".to_owned()),
         duration_s: None,
         command: model.command.clone(),
     };

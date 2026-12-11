@@ -7,11 +7,11 @@ use serde::Serialize;
 pub fn training_runs_root(config_dir: Option<&std::path::Path>) -> std::path::PathBuf {
     config_dir
         .and_then(std::path::Path::parent)
-        .map(|root| root.join("trainings").join("runs"))
+        .map(|root| root.join("training").join("runs"))
         .unwrap_or_else(|| {
             std::env::temp_dir()
                 .join("microduck-vision")
-                .join("trainings")
+                .join("training")
                 .join("runs")
         })
 }

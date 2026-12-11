@@ -1,0 +1,72 @@
+"""Keep the official seated rise during PPO while the actor learns to walk out."""
+
+from functools import lru_cache
+
+import torch
+
+
+USE_START_HEADING = True
+USE_LAUNCH_ACTIONS = True
+REWARD_TERMS = (
+    "supported_rise", "balance", "forward_tracking", "alternating_steps",
+    "renewed_body_contact", "action_change", "complete_walk", "yaw_rate_error",
+    "seated_support_transfer", "seated_rotation", "seated_heading", "seated_flight",
+    "seated_rise_reference",
+)
+
+
+@lru_cache(maxsize=4)
+def reference_actions(rows, dtype, device):
+    return torch.tensor(rows, dtype=dtype, device=device)
+
+
+def evaluate(signals, parameters):
+    height = signals["height_m"]
+    start_height = signals["start_height_m"]
+    tilt = signals["tilt_rad"]
+    feet = signals["left_sole"] + signals["right_sole"]
+    other = signals["other_ground_contact"]
+    clear = 1 - other
+    support = clear * (feet > 0)
+    posture = ((height - 0.065) / 0.04).clamp(0, 1) * (-(tilt / 0.45).square()).exp()
+    rise = (height - signals["previous_height_m"]).clamp(-0.02, 0.02)
+    command = signals["command_forward_m_s"]
+    yaw_error = signals["yaw_rate_rad_s"] - signals["command_yaw_rate_rad_s"]
+
+    seated = (start_height >= 0.052) & (start_height <= 0.072)
+    launch = seated * (1 - signals["regained_support"])
+    alignment = signals["heading_alignment"]
+    heading_clear = ((1.22 - tilt) / 0.52).clamp(0, 1)
+    heading_ok = ((alignment - 0.50) / 0.37).clamp(0, 1)
+    lift = ((height - start_height) / 0.035).clamp(0, 1)
+    planted_rise = (feet > 0) * (-(tilt / 0.42).square()).exp()
+    angular_speed_sq = (
+        signals["roll_rate_rad_s"].square() + signals["pitch_rate_rad_s"].square() + yaw_error.square()
+    )
+    angular_cost = ((1 + angular_speed_sq / 16).sqrt() - 1).clamp(max=4)
+    forward = signals["forward_m_s"] + seated * (signals["start_forward_m_s"] - signals["forward_m_s"])
+    tracking = (-((forward - command) / 0.16).square()).exp() - (-(command / 0.16).square()).exp()
+    completion = 1 - seated * (1 - heading_ok)
+    flight = (feet == 0) * clear * ((0.105 - height) / 0.03).clamp(0, 1)
+
+    reference = reference_actions(tuple(tuple(row) for row in parameters["rise_actions"]), height.dtype, height.device)
+    step = signals["episode_step"].long()
+    reference_phase = seated & (step >= 1) & (step <= len(reference))
+    actions = torch.stack([signals[f"launch_action_{index}"] for index in range(14)], dim=-1)
+    target = reference[(step - 1).clamp(0, len(reference) - 1)]
+    reference_error = (actions - target).square().mean(dim=-1).clamp(max=4.0)
+    return {
+        "supported_rise": 8.0 * support * rise,
+        "balance": 0.45 * support * posture,
+        "forward_tracking": 2.2 * clear * posture * tracking,
+        "alternating_steps": 4.0 * posture * clear * signals["alternating_support"] * (forward / 0.12).clamp(0, 1),
+        "renewed_body_contact": -1.2 * signals["regained_support"] * other,
+        "action_change": -0.02 * signals["action_delta_squared"],
+        "complete_walk": 80.0 * signals["walking_complete"] * completion,
+        "yaw_rate_error": -0.35 * (yaw_error / 2).square().clamp(max=4),
+        "seated_support_transfer": 3.0 * launch * clear * lift * planted_rise,
+        "seated_rotation": -2.0 * launch * angular_cost,
+        "seated_heading": -2.0 * seated * heading_clear * (1 - alignment),
+        "seated_flight": -2.0 * launch * flight,
+        "seated_rise_reference": -parameters.get("reference_weight", 4.0) * reference_phase * reference_error,
+    }

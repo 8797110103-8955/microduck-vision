@@ -127,6 +127,33 @@ pub struct ResolvedTrainingBody {
     pub task: TaskBodyDescription,
 }
 
+impl ResolvedTrainingBody {
+    pub fn with_native_ground_scene(
+        self,
+        source: &dyn AssetResolver,
+    ) -> Result<BodyExecutionProfile, String> {
+        let mut profile = self.profile;
+        let simulation = profile
+            .simulation
+            .as_mut()
+            .ok_or("missing simulation profile")?;
+        simulation.scenario.scene_xml = Some(match (
+            simulation.scenario.robot_xml.as_str(),
+            simulation.response.encoder_through_backlash,
+        ) {
+            ("robot_groundcontact.xml", false) => "scene.xml",
+            ("robot_groundcontact_backlash.xml", true) => "scene_backlash.xml",
+            _ => return Err("native ground replay requires a matching official groundcontact robot".into()),
+        });
+        simulation.source_assets = simulation
+            .scenario
+            .resources(source)
+            .map_err(|error| error.to_string())?
+            .manifest();
+        profile.finalize()
+    }
+}
+
 pub fn resolve_training_body(
     selection: Selection,
     body: &BodyProfile,

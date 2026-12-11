@@ -21,12 +21,15 @@ pub struct SimulationSnapshot {
     pub motor_torques: Vec<f64>,
     pub friction_budgets: Vec<f64>,
     pub effective_voltage: f64,
+    #[serde(skip)]
+    pub recent_applied_targets: Vec<Vec<f64>>,
     pub frame: SceneFrame,
 }
 
 #[derive(Default)]
 pub struct SharedSnapshot {
     pub state: Option<SimulationSnapshot>,
+    pub floor_and_feet: Option<(i32, [i32; 2])>,
 }
 
 pub type SnapshotHandle = Arc<Mutex<SharedSnapshot>>;

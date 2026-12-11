@@ -6,10 +6,11 @@ from pathlib import Path
 
 
 class SourceContext:
-    def __init__(self, args, task):
+    def __init__(self, args, task, target_model=None):
         self.root = (args.application_root or Path.cwd()).resolve()
         self.run_dir = args.run_dir.resolve() if args.run_dir is not None else None
         self.task = task
+        self.target_model = target_model
         self.executable = args.native_executable
         self.config = args.native_config
         self.machine = args.native_machine
@@ -36,13 +37,21 @@ class SourceContext:
         return self.native("export_interval", recording_id=recording_id,
                            interval_id=interval_id, directory=str(directory))
 
+    def project_start(self, recording_id, mcap_sha256, segment, tick):
+        return self.native("project_start", recording_id=recording_id, mcap_sha256=mcap_sha256,
+                           segment=segment, tick=tick, task=self.task)
+
     @property
     def can_replay(self):
         return bool(self.executable and self.config and self.machine)
 
-    def replay(self, run_id, checkpoint, *, steps=None):
+    def replay(self, run_id, checkpoint, *, steps=None, start=None, startup=None):
         command = [self.executable, "--config-dir", self.config, "preview",
                    "--machine", self.machine, "--run-id", run_id, "--checkpoint", checkpoint]
         if steps is not None:
             command += ["--steps", str(steps)]
+        if start is not None:
+            command += ["--start-id", start]
+        if startup is not None:
+            command += ["--startup-walk", startup]
         return json.loads(subprocess.run(command, capture_output=True, encoding="utf-8", check=True).stdout)

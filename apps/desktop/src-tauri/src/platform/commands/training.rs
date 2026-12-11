@@ -29,11 +29,27 @@ pub(crate) async fn training_task_configuration(
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn training_tasks(state: State<'_, DesktopState>) -> Result<Vec<String>, String> {
+pub(crate) async fn training_tasks(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<microduck_training::tasks::DesktopTrainingTask>, String> {
     let config_dir = state.config_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let project = microduck_training::bundle::project()?;
-        microduck_training::launch::registered_tasks(&project, config_dir.as_deref())
+        microduck_training::launch::desktop_tasks(&project, config_dir.as_deref())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn training_task_sources(
+    state: State<'_, DesktopState>,
+    task_id: String,
+) -> Result<Option<crate::types::TrainingSources>, String> {
+    let config = state.config_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::training::rounds::task_sources(config.as_deref(), &task_id)
     })
     .await
     .map_err(|error| error.to_string())?

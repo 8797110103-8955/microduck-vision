@@ -70,9 +70,9 @@ def _validate_manifest(m):
     _require(isinstance(source["execution_profile"], dict), "Missing source execution profile")
     for key in ("segment_id", "first_frame", "last_frame"):
         _require(type(source[key]) is int and 0 <= source[key] <= 2**32 - 1, f"Invalid {key}")
-    _require(body["id"] == "official" and type(body["version"]) is int and body["version"] > 0
-             and bool(body["source_hash"]) and body["model_kind"] == "xl330"
-             and body["robot_xml"] == "robot_groundcontact_backlash.xml", "Unsupported source body")
+    _require(type(body["version"]) is int and body["version"] > 0
+             and all(isinstance(body[key], str) and body[key] for key in
+                     ("id", "source_hash", "model_kind", "robot_xml")), "Invalid source body")
     _require(type(timing["control_s"]) is float and timing["control_s"] == 0.02
              and type(timing["physics_s"]) is float and timing["physics_s"] == 0.005
              and timing["units"] == UNITS and timing["world_basis"] == "right-handed-z-up"
@@ -89,7 +89,7 @@ def _validate_manifest(m):
              and profile["periods"]["control_s"] == timing["control_s"]
              and profile["periods"]["physics_s"] == timing["physics_s"]
              and profile["simulation"]["scenario"]["robot_xml"] == body["robot_xml"]
-             and profile["simulation"]["response"]["encoder_through_backlash"] is True
+             and type(profile["simulation"]["response"]["encoder_through_backlash"]) is bool
              and _digest(profile["execution_fingerprint"])
              and all(isinstance(profile["simulation"][key], dict) for key in ("motor", "nominal_motor", "response", "scenario"))
              and any(asset["path"] == body["robot_xml"] and asset["sha256"] == body["robot_sha256"]

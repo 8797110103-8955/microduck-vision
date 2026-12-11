@@ -50,7 +50,8 @@ mod mujoco {
                     && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64"),
                 "set DUCK_MUJOCO_SDK to the absolute path of a MuJoCo {VERSION} SDK for this target"
             );
-            let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+            let repo = manifest
                 .ancestors()
                 .nth(2)
                 .expect("repository directory");
@@ -198,7 +199,7 @@ fn main() {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     #[cfg(feature = "native")]
     mujoco::prepare_and_link(&out);
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
         .join("../../vendor/microduck_rl/src/mjlab_microduck/robot/microduck");
     let mut entries = Vec::new();
     gather(&root, &root, &mut entries);

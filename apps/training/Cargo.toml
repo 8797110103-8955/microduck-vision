@@ -1,6 +1,6 @@
 [package]
 name = "microduck-training"
-description = "Local MJLab training and policy export for MicroDuck, with DeepMimic motion imitation."
+description = "Local MJLab training and policy export for MicroDuck, including DeepMimic and Eureka."
 # Owns the packaged Python runners and the task query, launch, and artifact interfaces.
 # microduck-body-runtime resolves the simulation body. Desktop owns recording selection,
 # run orchestration, native policy replay, and publication.

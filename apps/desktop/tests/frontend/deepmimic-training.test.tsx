@@ -17,6 +17,20 @@ const bundle = {
   model_kind: "xl330",
 } satisfies Awaited<ReturnType<typeof commands.recordingClips>>[number];
 
+const rawRecording = {
+  id: "raw-recording",
+  name: "Raw recording",
+  appSessionId: "session",
+  duckId: "duck",
+  path: "",
+  startedAtMs: 1,
+  endedAtMs: 2,
+  state: "complete",
+  frames: 12,
+  droppedFrames: 0,
+  error: null,
+} satisfies Awaited<ReturnType<typeof commands.recordingList>>[number];
+
 function field(wrapper: VueWrapper, label: string) {
   const row = wrapper.findAll("label").find((candidate) => candidate.find("span").text() === label);
   if (!row) throw new Error(`missing field ${label}`);
@@ -60,21 +74,7 @@ describe("DeepMimic training requests", () => {
       bundle,
       { ...bundle, id: "other", body_id: "other" },
     ]);
-    vi.spyOn(commands, "recordingList").mockResolvedValue([
-      {
-        id: "raw-recording",
-        name: "Raw recording",
-        appSessionId: "session",
-        duckId: "duck",
-        path: "",
-        startedAtMs: 1,
-        endedAtMs: 2,
-        state: "finished",
-        frames: 12,
-        droppedFrames: 0,
-        error: null,
-      },
-    ]);
+    vi.spyOn(commands, "recordingList").mockResolvedValue([rawRecording]);
     vi.spyOn(commands, "trainingStatus").mockResolvedValue(null);
     const { wrapper, host, store } = await open();
     store.state.teacherDatasetPath = "previous-bc-dataset";
@@ -86,11 +86,15 @@ describe("DeepMimic training requests", () => {
     expect(field(wrapper, "随机种子").attributes("placeholder")).toBe("0");
     const source = field(wrapper, "奖励来源");
     expect(source.findAll("option")).toHaveLength(4);
+    expect(source.get('optgroup[label="已截取片段"]').text()).toContain(bundle.name);
     await source.setValue("recording:raw-recording");
     const experimentId = wrapper.get<HTMLInputElement>(
       'input[placeholder^="deepmimic-raw-recording-"]',
     ).element.value;
     expect(experimentId).toMatch(/^deepmimic-raw-recording-[a-f0-9]{7}$/);
+    await buttonByText(wrapper, "刷新").trigger("click");
+    await flushPromises();
+    expect(field(wrapper, "训练 ID").element).toHaveProperty("value", experimentId);
     let reject!: (reason: Error) => void;
     const start = vi.spyOn(commands, "trainingStart").mockReturnValue(
       new Promise((_, fail) => {
@@ -125,12 +129,92 @@ describe("DeepMimic training requests", () => {
     host.remove();
   });
 
-  it("blocks invalid numeric values and incompatible machines, and recovers bundle listing errors", async () => {
+  it("saves a clip in Logs and uses it as a training reward source", async () => {
+    const trimmed = {
+      ...bundle,
+      id: "new-trim",
+      name: "Raw recording 片段",
+      recording_id: rawRecording.id,
+    };
+    vi.spyOn(commands, "recordingList").mockResolvedValue([rawRecording]);
+    const list = vi.spyOn(commands, "recordingClips").mockResolvedValue([]);
+    vi.spyOn(commands, "trainingStatus").mockResolvedValue(null);
+    vi.spyOn(commands, "recordingClipIntervals").mockResolvedValue({
+      recording_id: rawRecording.id,
+      mcap_sha256: "a".repeat(64),
+      frames_read: 12,
+      read_failure: null,
+      excluded_reasons: {},
+      intervals: [
+        {
+          id: "fixture-interval",
+          body_id: "official",
+          model_kind: "xl330",
+          control_s: 0.02,
+          segment_id: 0,
+          execution_generation: 1,
+          first_frame: 0,
+          last_frame: 11,
+          first_simulation_s: 0,
+          last_simulation_s: 0.22,
+          frames: 12,
+          excluded_reasons: {},
+        },
+      ],
+    });
+    vi.spyOn(commands, "recordingClipPreview").mockImplementation(async () => ({
+      scene: await commands.officialSceneModel(),
+      frames: [],
+    }));
+    const save = vi.spyOn(commands, "recordingClipSave").mockImplementation(async () => {
+      list.mockResolvedValue([trimmed]);
+      return trimmed;
+    });
+    const { wrapper, host } = await open();
+    expect(field(wrapper, "奖励来源").text()).not.toContain("截取动作片段");
+    expect(wrapper.find('[aria-label="截取动作片段"]').exists()).toBe(false);
+
+    const settings = wrapper.get('button[aria-label="设置"]');
+    await settings.trigger("click");
+    await wrapper.get('button[aria-label="日志"]').trigger("click");
+    await flushPromises();
+    await buttonByText(wrapper, "截取动作片段").trigger("click");
+    await flushPromises();
+    const editor = wrapper.get('[aria-label="截取动作片段"]');
+    await editor.get("form").trigger("submit");
+    await flushPromises();
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        recording_id: rawRecording.id,
+        interval_id: "fixture-interval",
+        start_s: 0,
+        end_s: 0.22,
+      }),
+    );
+    expect(editor.text()).toContain(trimmed.name);
+
+    await settings.trigger("click");
+    await buttonByText(wrapper, "训练").trigger("click");
+    await flushPromises();
+    const source = field(wrapper, "奖励来源");
+    expect(source.get('optgroup[label="已截取片段"]').text()).toContain(trimmed.name);
+    await source.setValue(trimmed.id);
+    const start = vi.spyOn(commands, "trainingStart").mockRejectedValue(new Error("test stop"));
+    await buttonByText(wrapper, "开始训练").trigger("click");
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({ deepmimic: expect.objectContaining({ clipId: trimmed.id }) }),
+    );
+    await flushPromises();
+    wrapper.unmount();
+    host.remove();
+  });
+
+  it("blocks invalid numbers and permits another target without a source index", async () => {
     const list = vi
       .spyOn(commands, "recordingClips")
       .mockRejectedValue(new Error("cannot read bundles"));
     vi.spyOn(commands, "trainingStatus").mockResolvedValue(null);
-    const start = vi.spyOn(commands, "trainingStart");
+    const start = vi.spyOn(commands, "trainingStart").mockRejectedValue(new Error("test stop"));
     const { wrapper, host, store } = await open();
     await field(wrapper, "任务").setValue("Microduck-DeepMimic-Velstand-Flat-v1");
     await flushPromises();
@@ -149,8 +233,11 @@ describe("DeepMimic training requests", () => {
     await flushPromises();
     expect(store.state.selectedVirtualMachine).toBe(current.id);
     expect(wrapper.get('[aria-label="本地训练"] h2').text()).toBe(current.name);
-    expect(wrapper.text()).toContain("DeepMimic 需要 official XL330 模拟机");
-    expect(buttonByText(wrapper, "开始训练").attributes("disabled")).toBeDefined();
+    expect(wrapper.text()).not.toContain("按目标机型转换");
+    await field(wrapper, "迭代数").setValue("");
+    expect(buttonByText(wrapper, "开始训练").attributes("disabled")).toBeUndefined();
+    await buttonByText(wrapper, "开始训练").trigger("click");
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ virtualMachineId: current.id }));
     wrapper.unmount();
     host.remove();
   });
@@ -184,6 +271,9 @@ describe("DeepMimic training requests", () => {
           metadata: { ...saved.metadata, servoProfile: "xl330", experimentId: normalId },
         },
         checkpoints: [{ id: "model_3", file: "model_3.pt", sha256: "a".repeat(64), iteration: 3 }],
+        previewModelKind: null,
+        previewStarts: [],
+        previewError: null,
       },
       {
         record: {
@@ -204,6 +294,9 @@ describe("DeepMimic training requests", () => {
           },
         },
         checkpoints: [{ id: "model_3", file: "model_3.pt", sha256: "a".repeat(64), iteration: 3 }],
+        previewModelKind: null,
+        previewStarts: [],
+        previewError: null,
       },
     ]);
     vi.spyOn(commands, "trainingStatus").mockResolvedValue(saved);
@@ -299,6 +392,9 @@ describe("DeepMimic training requests", () => {
         },
         progress: saved,
         checkpoints: [{ id: "model_3", file: "model_3.pt", sha256: "a".repeat(64), iteration: 3 }],
+        previewModelKind: null,
+        previewStarts: [],
+        previewError: null,
       },
     ]);
     const { wrapper, host } = await open();
@@ -353,6 +449,9 @@ describe("DeepMimic training requests", () => {
         deepmimic: expect.objectContaining({ clipId: replacement.id }),
       }),
     );
+    await mode.setValue("fresh");
+    expect(field(wrapper, "迭代数").element).toHaveProperty("value", "");
+    expect(field(wrapper, "迭代数").attributes("placeholder")).toBe("100");
     await flushPromises();
     wrapper.unmount();
     host.remove();

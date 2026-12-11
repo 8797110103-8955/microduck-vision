@@ -13,7 +13,7 @@ use crate::runtime::policy::catalog as policy;
 use crate::runtime::session::state::DesktopState;
 use crate::types::{
     ModelKindKey, SceneInfo, TeacherEvaluationInput, TrainingFrame, TrainingPhase,
-    TrainingPolicyLayout, TrainingProgress, TrainingRunMetadata, TrainingStartInput,
+    TrainingPolicyLayout, TrainingProgress, TrainingRunMetadata, TrainingSources, TrainingStartInput,
 };
 use microduck_body_runtime::models::assets::OfficialAssets;
 use microduck_body_runtime::training::{TaskBodyDescription, resolve_training_body};
@@ -104,6 +104,11 @@ fn prepare_mjlab_command(
         mjlab.option("--native-executable", std::env::current_exe().map_err(|error| error.to_string())?);
         mjlab.option("--native-machine", &machine.id);
     }
+    mjlab.option("--target-model", match machine.model_kind {
+        ModelKindKey::Xl330 => "xl330",
+        ModelKindKey::Hd1910 => "hd1910",
+        ModelKindKey::Hd1910Compatible => "hd1910-compatible",
+    });
     let body = crate::runtime::machines::machine_resolution::body_profile(&machine.body_id)?;
     let selection = crate::runtime::machines::machine_resolution::simulation_selection(&machine)?;
     let environment = mjlab.prepare(state.config_dir.as_deref())?;
@@ -117,6 +122,9 @@ fn prepare_mjlab_command(
         .transpose()
         .map_err(|error| format!("MJLab 训练输入摘要无效：{error}"))?;
     described.remove("training_parameters");
+    let training_sources = described
+        .remove("training_sources")
+        .and_then(|value| serde_json::from_value::<TrainingSources>(value).ok());
     let task_description: TaskBodyDescription =
         serde_json::from_value(serde_json::Value::Object(described))
             .map_err(|error| format!("MJLab 任务描述无效：{error}"))?;
@@ -182,6 +190,13 @@ fn prepare_mjlab_command(
         result_dir,
         &mut command,
     )?;
+    if let Some(sources) = training_sources
+        && operation == "run"
+        && sources.target_model_kind == machine.model_kind
+        && !sources.recordings.is_empty()
+    {
+        let _ = super::rounds::record_sources(result_dir, &sources);
+    }
     Ok((command, preview))
 }
 pub(crate) fn training_metadata(
@@ -277,6 +292,7 @@ pub(crate) fn training_metadata(
         policy_id,
         policy_layout,
         servo_profile: machine.servo_model,
+        model_kind: Some(machine.model_kind),
         recipe: reference
             .as_ref()
             .map(|source| source.options.method())
@@ -549,8 +565,12 @@ pub(crate) fn run_cli(
     if !config.is_dir() {
         return Err(format!("训练配置目录不存在：{}", config.display()));
     }
+    let standup = input.args.get(2).is_some_and(|id| id == super::rounds::EUREKA_TASK);
     if input.program != "uv" || input.replace_existing_experiment || input.dataset_path.is_some() {
         return Err("命令行策略训练需要使用 uv 和训练轮次请求".into());
+    }
+    if standup && (input.deepmimic.is_some() || plan.is_some()) {
+        return Err("起立任务请使用 Eureka 数据源脚本".into());
     }
     if plan.is_some() && !input.deepmimic.as_ref().is_some_and(|options| !options.baseline) {
         return Err("行走计划需要 DeepMimic 模仿训练".into());
@@ -763,6 +783,7 @@ fn prepare_teacher_evaluation(
             command_encoding: contract.command_encoding,
         },
         servo_profile: machine.servo_model,
+        model_kind: Some(machine.model_kind),
         recipe: "teacher-evaluation".into(),
         teacher_motion_provenance: input.teacher_policy_id.clone(),
     };

@@ -3,7 +3,7 @@
 import hashlib
 import json
 import math
-from dataclasses import fields, is_dataclass
+from dataclasses import fields, is_dataclass, replace
 from enum import Enum
 from functools import partial
 from pathlib import Path
@@ -146,7 +146,7 @@ def describe_task(task_id, env_cfg, joint_order, *, source_spec_factory=None):
 
 
 def task_config(task_id, trailing, *, num_envs=None, terrain=None, seed=None, iterations=None,
-                default_num_envs=DEFAULT_NUM_ENVS):
+                default_num_envs=DEFAULT_NUM_ENVS, environment=None):
     import mjlab
     from training.tasks import register_application_tasks
     from training.parameters import COUNT_MAX, SEED_MAX
@@ -155,6 +155,8 @@ def task_config(task_id, trailing, *, num_envs=None, terrain=None, seed=None, it
 
     register_application_tasks(task_id)
     cfg = TrainConfig.from_task(task_id)
+    if environment is not None:
+        cfg = replace(cfg, env=environment)
     cfg.env.scene.num_envs = default_num_envs
     if trailing:
         cfg = tyro.cli(TrainConfig, args=trailing, default=cfg, config=mjlab.TYRO_FLAGS)

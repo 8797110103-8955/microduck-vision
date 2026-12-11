@@ -86,6 +86,7 @@ pub(super) struct LocalPolicy {
     session: Session,
     input: String,
     output: String,
+    gait_clock_steps: Option<u32>,
 }
 
 impl LocalPolicy {
@@ -103,29 +104,59 @@ impl LocalPolicy {
                     "ONNX 图与训练产物张量合同不一致".into(),
                 ));
             }
-            if !spec.metadata.is_empty() {
-                let metadata = session
-                    .metadata()
-                    .map_err(|error| LoopError::Controller(error.to_string()))?;
-                if spec
-                    .metadata
-                    .iter()
-                    .any(|(key, value)| metadata.custom(key).as_ref() != Some(value))
-                {
-                    return Err(LoopError::Controller(
-                        "ONNX 元数据与训练产物合同不一致".into(),
-                    ));
-                }
+            let metadata = session
+                .metadata()
+                .map_err(|error| LoopError::Controller(error.to_string()))?;
+            if spec
+                .metadata
+                .iter()
+                .any(|(key, value)| metadata.custom(key).as_ref() != Some(value))
+            {
+                return Err(LoopError::Controller(
+                    "ONNX 元数据与训练产物合同不一致".into(),
+                ));
             }
+            let clock_key = "microduck_gait_clock_steps";
+            let keys = metadata
+                .custom_keys()
+                .map_err(|error| LoopError::Controller(error.to_string()))?;
+            let gait_clock_steps = if keys.iter().any(|key| key == clock_key) {
+                Some(
+                    metadata
+                        .custom(clock_key)
+                        .and_then(|period| period.parse::<u32>().ok())
+                        .filter(|steps| *steps >= 2)
+                        .ok_or_else(|| LoopError::Controller("ONNX 步态时钟周期无效".into()))?,
+                )
+            } else {
+                None
+            };
+            drop(metadata);
             let mut policy = Self {
                 session,
                 input: spec.input.name.clone(),
                 output: spec.output.name.clone(),
+                gait_clock_steps,
             };
             policy.infer(&Observation::zeroed())?;
             Ok(policy)
         }))
         .map_err(|_| LoopError::Controller("ONNX Runtime 初始化失败".into()))?
+    }
+
+    pub(super) fn clocked_observation(
+        &self,
+        observation: &Observation,
+        step: u64,
+    ) -> Option<Observation> {
+        let period = u64::from(self.gait_clock_steps?);
+        let phase = std::f64::consts::TAU * (step % period) as f64 / period as f64;
+        let (sin, cos) = phase.sin_cos();
+        let mut values = [0.0; OBS_LEN];
+        values.copy_from_slice(observation.as_slice());
+        // The canonical encoder leaves body x and y unused.
+        values[55..57].copy_from_slice(&[sin as f32, cos as f32]);
+        Some(Observation::from(values))
     }
 
     pub(super) fn infer(

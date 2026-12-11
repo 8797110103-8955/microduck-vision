@@ -123,7 +123,9 @@ def verify_kinematics(context, frames, names, arrays):
     root = model.joint("trunk_base_freejoint")
     root_qpos = root.qposadr[0]
     joints = [model.joint(name).qposadr[0] for name in names]
-    passive = [model.joint(f"passive_{name}_backlash").qposadr[0] for name in names]
+    joint_ids = {model.joint(i).name for i in range(model.njnt)}
+    passive = [(i, model.joint(f"passive_{name}_backlash").qposadr[0]) for i, name in enumerate(names)
+               if f"passive_{name}_backlash" in joint_ids]
     sites = [model.site(name) for name in ("left_foot", "right_foot")]
     feet = [{"site": site.name, "body": model.body(site.bodyid[0]).name,
              "local_position": site.pos.tolist()} for site in sites]
@@ -135,7 +137,8 @@ def verify_kinematics(context, frames, names, arrays):
         data.qpos[root_qpos:root_qpos + 3] = arrays["root_pos"][index]
         data.qpos[root_qpos + 3:root_qpos + 7] = arrays["root_quat_wxyz"][index]
         data.qpos[joints] = arrays["motor_qpos"][index]
-        data.qpos[passive] = arrays["passive_qpos"][index]
+        for slot, qpos in passive:
+            data.qpos[qpos] = arrays["passive_qpos"][index, slot]
         mujoco.mj_forward(model, data)
         root_body = model.body("trunk_base").id
         maximum["root_position_m"] = max(maximum["root_position_m"], float(np.linalg.norm(data.xpos[root_body] - arrays["root_pos"][index])))
@@ -182,10 +185,8 @@ def prepare_clip_reference(source, run_dir, playback):
     context["simulation_export"] = json.loads(model_bytes)
     profile = context["simulation_export"]["profile"]
     periods = profile["periods"]
-    if (profile["body"]["id"] != "official" or profile["model_kind"] != "xl330"
-            or profile["simulation"]["scenario"]["robot_xml"] != "robot_groundcontact_backlash.xml"
-            or (periods["control_s"], periods["physics_s"], periods["physics_substeps"]) != (0.02, 0.005, 4)):
-        raise ValueError("DeepMimic requires the official XL330 backlash model at 20 ms control and 5 ms physics")
+    if (periods["control_s"], periods["physics_s"], periods["physics_substeps"]) != (0.02, 0.005, 4):
+        raise ValueError("DeepMimic reference requires 20 ms control and 5 ms physics")
     frames = [json.loads(line) for line in frame_bytes.splitlines()]
     run_dir.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=run_dir) as pending:
@@ -207,10 +208,9 @@ def prepare_recording_reference(context, recording_id, playback):
     report = context.recording_intervals(recording_id)
     if report["read_failure"]:
         raise ValueError(report["read_failure"]["reason"])
-    intervals = [item for item in report["intervals"] if item["frames"] >= 3
-                 and item["model_kind"] == "xl330" and item["body_id"] == "official"]
+    intervals = [item for item in report["intervals"] if item["frames"] >= 3]
     if not intervals:
-        raise ValueError("No continuous XL330 recording interval with at least three frames")
+        raise ValueError("No continuous recording interval with at least three frames")
     context.run_dir.mkdir(parents=True, exist_ok=True)
     errors = []
     for interval in sorted(intervals, key=lambda item: item["frames"], reverse=True):
