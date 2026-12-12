@@ -8,7 +8,7 @@
 
 当前进度为**训练基础轮 001，完整 ONNX 验收待完成**。关闭本轮前，须对同一候选核对 PyTorch 与导出 ONNX 的动作，使用冻结的 checkpoint 在桌面原生回放四类独立留出初态，各组至少 20 条且各自达到 90%，并完成预定的方向、触地和多 seed 对照。 [比较候选](#比较候选)
 
-当前注册任务 `Microduck-Eureka-StandUp-Flat-v1` 默认提供零命令起立对照，沿用官方平地起立的身体、观测顺序和 PPO 配置。`--startup-forward-m-s` 在同一任务中启用单策略启动训练，从第一拍施加前向指令，由同一个策略控制全回合。桌面原生回放也支持冻结步行策略接管。未来若训练这种组合，接管前后的回报应属于同一回合，让启动阶段的动作获得后续行走的反馈。 [训练入口](../apps/training/python/train.py) · [Eureka 轮次绑定](../apps/training/python/eureka/run.py) · [原生接管回放](../apps/desktop/src-tauri/src/training/preview.rs)
+当前注册任务 `Microduck-Eureka-StandUp-Flat-v1` 沿用官方平地起立的身体、观测顺序和 PPO 配置。注册奖励默认从第一拍施加 `0.25 m/s` 的前向指令，由同一个策略控制全回合，可用 `--startup-forward-m-s` 调整。桌面原生回放也支持冻结步行策略接管。未来若训练这种组合，接管前后的回报应属于同一回合，让启动阶段的动作获得后续行走的反馈。 [训练入口](../apps/training/python/train.py) · [Eureka 轮次绑定](../apps/training/python/eureka/run.py) · [原生接管回放](../apps/desktop/src-tauri/src/training/preview.rs)
 
 ## 1. 选片并冻结训练输入
 
@@ -40,7 +40,7 @@
 
 ## 2. 在 XL330 Backlash 模型上恢复状态
 
-使用应用解析后的官方 XL330 身体与 BAM 参数。选用 `robot_groundcontact_backlash.xml` 及 `scene_backlash.xml`，物理步长 5 ms，每次控制执行 4 个子步，控制频率 50 Hz。通过 `describe` 取得关节、动作、观测和周期，交给 Rust 解析出 `simulation-profile.json` 与 `bam-fit.json`。训练和回放核对模型哈希、执行 fingerprint、关节顺序、动作零点和尺度。对照阶段关闭域随机化、观测噪声及课程，同时核对官方配置里继承的摩擦、质心扰动、命令采样和观测延迟。保留已解析的确定性执行器延迟，关节速度观测延迟固定为一个控制步。 [身体解析与启动](../apps/desktop/src-tauri/src/training/process.rs) · [训练配置解析](../apps/training/python/training/runtime.py)
+使用应用解析后的官方 XL330 身体与 BAM 参数。选用 `robot_groundcontact_backlash.xml` 及 `scene_backlash.xml`，物理步长 5 ms，每次控制执行 4 个子步，控制频率 50 Hz。通过 `describe` 取得关节、动作、观测和周期，交给 Rust 解析出 `simulation-profile.json` 与 `bam-fit.json`。训练和回放核对模型哈希、执行 fingerprint、关节顺序、动作零点和尺度。用 `--seed 0` 关闭域随机化以对照标称模型。正整数种子与并行环境数共同决定各环境的供电、压降、BAM 摩擦和足底摩擦，样本随轮次归档。关节速度观测延迟固定为一个控制步。 [身体解析与启动](../apps/desktop/src-tauri/src/training/process.rs) · [训练随机化](../apps/training/python/training/randomization.py)
 
 | 数据 | 恢复方式 |
 | --- | --- |
@@ -96,7 +96,7 @@ reward_step = 0.02 * (1.0 * hold + 0.2 * progress - 0.02 * action_rate)
 
 PPO 从固定版本的官方起立配置取 512/256/128 ELU 网络和观测归一化，ONNX 随模型导出归一化参数。`round-input.json` 保存有效 PPO 和环境配置。使用桌面训练页，或使用同一二进制执行 `--training-run <config目录> <request.json>`。请求按下例填写，替换模拟机和数据源脚本路径。Eureka 在 `update-000` 记录初始策略。默认 30 次 PPO 更新。当预算是 10 的正倍数时，后续导出十个等间隔评分点。其他预算只导出最终点，可用于预检。 [任务注册入口](../apps/training/python/training/tasks.py) · [训练轮次与导出](../apps/training/python/training/rounds.py)
 
-训练页的「数据源脚本」默认相对于运行目录使用 `./training/eureka.py`，自定义路径保存在浏览器。脚本返回训练分组和预览初态，训练入口负责投影和归档。CLI 也可用 `train --machine <ID> --eureka-source <脚本路径>` 启动。评分阶段从预览初态回放保存点，将逐项结果写入 `scores.json`。 [数据源脚本接口](../apps/training/python/README.md)
+训练页的「数据源脚本」默认相对于运行目录使用 `./training/eureka.py`，自定义路径保存在浏览器。脚本返回训练分组和预览初态，训练入口负责投影和归档。CLI 也可用 `train --machine <ID> --task Microduck-Eureka-StandUp-Flat-v1 -- --eureka-source <脚本路径>` 启动。评分阶段从预览初态回放保存点，将逐项结果写入 `scores.json`。 [数据源脚本接口](../apps/training/python/README.md)
 
 桌面训练页与 CLI 使用同一套 Python 注册和启动接口。CLI 用 `tasks` 列出任务，用 `tasks --task Microduck-Eureka-StandUp-Flat-v1` 查询注册默认配置。实际轮次保存 `request.json` 和 `run-result.json`，后者给出请求与生效参数的差值、完成的更新数和实际继承的检查点组件。
 
@@ -113,7 +113,7 @@ PPO 从固定版本的官方起立配置取 512/256/128 ELU 网络和观测归�
 
 ## 4. 用原生回放评分
 
-训练过程中每次导出可预览的 ONNX，都随轮次保存。在桌面端打开「训练 → 策略发布」，选择「Eureka · 起立」、训练轮次、对应机型的模拟机、保存点和起始姿势。点「预览」在 3D 场景从第 0 步播放。点「临时添加到 ONNX」可在本次启动的 ONNX 页选用同一模型，开启控制环或开始采集时按登记的姿势初始化。点「刷新训练结果」可读取新导出的保存点。
+训练过程中每次导出可预览的 ONNX，都随轮次保存。在桌面端打开「训练 → 策略发布」，选择「Eureka · 起立」、训练轮次、预览模拟机和起始姿势。预览从录制初态播放该轮最新保存点。可把同一保存点发布为新策略、追加到使用相同电机的发布目录，或临时添加到 ONNX 页。ONNX 策略在兼容的模拟机上接管当前状态。
 
 训练产物位于数据目录 `training/runs/<experimentId>/round-<四位轮次>/`。数据源的 `round.json` 使用 `taskId: "Microduck-Eureka-StandUp-Flat-v1"`。`data-source.json` 使用 `version: 1`，包含 `id`、`name`、新轮次的 `modelKind: "xl330"`、`recordings`（`role`、`recordingId`、`mcapSha256`），以及两个初态清单。`trainingGroups` 的每组是 `{"id":"low-b","weight":0.3,"starts":["low-b-124"]}`，各组权重之和为 1。`previewStarts` 登记用于诊断与验收的 `id` 和 `label`。所有初态投影保存在 `starts/<id>.json`，XL330 初态包含独立的 `backlash.positions` 与 `backlash.velocities`。启动时会核对录制哈希和帧，拒绝同源训练与预览初态间距 ≤ 2 tick，覆盖中心差分邻帧。正式样本须另行冻结并核对来源。每个保存点在 `checkpoints/<id>/` 保存 ONNX、`artifact.json` 和 `checkpoint.json`。训练页用保存点清单读取权重路径、哈希和更新次数。
 
@@ -161,7 +161,7 @@ Match 按物理行为评分，允许策略走不同的起立轨迹。每个 case
 
 先冻结已能从站姿走起来的步行策略和指令。在低位 A、低位 B、中位与站姿上，从同一批初态配对回放直接起步（`afterStep = 0`）和候选接管时机。`afterStep` 是切换前由起立 ONNX 执行的步数。XL330 诊断使用 `velstand`、10 步斜坡和 `0.25 m/s`，250 步覆盖完整的 5 s。切换保留物理状态与执行器历史，步行策略以最近已施加目标初始化上一拍动作。 [原生回放入口](../apps/desktop/src-tauri/src/training/preview.rs)
 
-单策略全回合回放时，方案 JSON 省略 `walkPolicy`，设 `afterStep=0` 和 `rampSteps=1`，`forwardMS` 取训练用的 `--startup-forward-m-s`。此时策略从第 1 步收到完整前向指令且全程使用同一 ONNX。与 VelStand 直接起步对照时，只在对照方案加上 `walkPolicy: "velstand"`，沿用相同的指令时序。 [单策略原生配对入口](../apps/training/python/eureka/validation/foundation.py)
+单策略全回合回放时，方案 JSON 省略 `walkPolicy`，设 `afterStep=0` 和 `rampSteps=1`，`forwardMS` 取该轮 `reward-config.json` 的 `startup_forward_m_s`。此时策略从第 1 步收到完整前向指令且全程使用同一 ONNX。与 VelStand 直接起步对照时，只在对照方案加上 `walkPolicy: "velstand"`，沿用相同的指令时序。 [单策略原生配对入口](../apps/training/python/eureka/validation/startup_report.py)
 
 ```powershell
 @{walkPolicy = 'velstand'; afterStep = 0; rampSteps = 10; forwardMS = 0.25} |
@@ -192,11 +192,11 @@ python -m eureka.validation.startup_review $native
 
 轮次校验和候选 Python 源码放在 `apps/training/python/eureka/validation/`。训练入口按请求加载奖励，运行目录保留当时的源码快照和校验结果。
 
-训练基础轮 001 的单策略奖励和校验统一在 `foundation.py`。历史三次尝试的编号用于定位原始运行。按历史口径复跑奖励时，使用原运行目录保存的 `reward-program.py`。
+历史三次尝试的编号用于定位原始运行。按训练基础轮 001 的口径复跑时，使用原运行目录保存的 `reward-program.py` 和归档的奖励参数。
 
-1. **Python 奖励短训。** 用 `python -m eureka.validation.foundation audit --round $round` 核对 PPO 更新、ONNX 导出与逐步奖励。审计读取该 run 保存的 Python 奖励源码。
-2. **起立 actor 适配。** 传入 `--startup-forward-m-s 0.25` 与 `--standup-reward <foundation.py 绝对路径>`，从首拍开始执行单策略全回合。奖励读取交替单脚支撑、恢复后的再次触地和末两秒完整步态。原生评分器用实际位移核对步态。历史尝试的最终诊断为 0/20。
-3. **VelStand actor 初始化。** 沿用相同奖励，用 `foundation preflight` 核对零更新和原 VelStand 对照。PPO 训练完成后，用 `foundation review --preflight-report <预检报告>` 比对训练前后的原生回放。历史尝试的零更新和 50 次更新后均为 20/20。坐低 B 末态偏航中位数约 124°，最后一次非足底触地延到第 45 拍，中位偏航也有退化。该保存点留作训练候选和配对对照。 [统一奖励与校验入口](../apps/training/python/eureka/validation/foundation.py)
+1. **Python 奖励短训。** 用 `python -m eureka.validation.startup_report audit --round $round` 核对 PPO 更新、ONNX 导出与逐步奖励。审计读取该 run 保存的 Python 奖励源码。
+2. **起立 actor 适配。** 历史尝试从第一拍输入 `0.25 m/s` 的前向指令，奖励读取交替单脚支撑、恢复后再次触地和末两秒步态。原生评分器用实际位移核对步态，最终诊断为 0/20。
+3. **VelStand actor 初始化。** 沿用相同奖励，用 `startup_report preflight` 核对零更新和原 VelStand 对照。PPO 训练完成后，用 `startup_report review --preflight-report <预检报告>` 比对训练前后的原生回放。历史尝试的零更新和 50 次更新后均为 20/20。坐低 B 末态偏航中位数约 124°，最后一次非足底触地延到第 45 拍，中位偏航也有退化。该保存点留作训练候选和配对对照。 [奖励审计与回放入口](../apps/training/python/eureka/validation/startup_report.py)
 
 `--startup-warm-start <JSON>` 接收 `onnx`（相对清单的路径或绝对路径）、`learningRate` 和 `explorationStd`。加载时核对关节、动作、观测合同和 CPU 推理，冻结导入的 actor 归一化，初始化新 critic 和优化器。先加 `--startup-initialization-only` 导出 `update-000` 做原生预检，再以同一配置去掉该参数运行 PPO。 [行走 actor 加载](../apps/training/python/eureka/startup_actor.py)
 
@@ -224,9 +224,9 @@ def evaluate(signals, parameters):
 
 ### 比较候选
 
-阶段 30 的起身、接步与行走奖励集中在同一个 Python 文件，起身和踝关节参考也随文件保存。CLI 可直接将此文件传给 `--standup-reward`。桌面和 CLI 仍按应用数据目录中各轮保存的奖励源码与参数复现历史结果。 [阶段 30 奖励](../apps/training/python/eureka/validation/batch_030/reward.py)
+桌面「奖励来源」按批次列出 Python 登记的候选。CLI 用 `tasks --task Microduck-Eureka-StandUp-Flat-v1` 查询奖励 ID，训练时用 `--reward <ID>` 选择，省略时使用最后登记的 `032-middle-ankle`。历史结果按各轮存档的奖励源码与参数复现。 [奖励注册](../apps/training/python/eureka/rewards.py)
 
-启动奖励搜索可用仓库里的 `foundation_reward.json` 重建历史支撑与偏航奖励，包含原来的权重和物理尺度。Agent 记录共同训练起点，包括冻结的 XL330 初态与抽样、actor 初始化、PPO 参数、候选预算和整数 `seed`。正式复验另声明五个 seed，每个 seed 重建一次训练状态。 [XL330 初始奖励配置](../apps/training/python/eureka/validation/foundation_reward.json)
+Agent 记录共同训练起点，包括冻结的 XL330 初态与抽样、actor 初始化、PPO 参数、候选预算和整数 `seed`。正式复验另声明五个 seed，每个 seed 重建一次训练状态。
 
 | 阶段 | Eureka 流程 |
 | --- | --- |
@@ -246,7 +246,7 @@ def evaluate(signals, parameters):
 $planned = (Get-Content (Join-Path $run 'run-result.json') -Raw | ConvertFrom-Json).checkpoint_updates
 foreach ($update in $planned) {
     $checkpoint = 'update-{0:000}' -f $update
-    & $py -B -m eureka.validation.foundation checkpoint --round $run --plan $diagnosticPlan --checkpoint $checkpoint --desktop $desktop --config $config --machine $machine --replay-workers 1 --audit-threads 1
+    & $py -B -m eureka.validation.startup_report checkpoint --round $run --plan $diagnosticPlan --checkpoint $checkpoint --desktop $desktop --config $config --machine $machine --replay-workers 1 --audit-threads 1
 }
 & $py -B -m eureka.validation.ppo_report query --run $run --seed 0
 ```
@@ -291,7 +291,7 @@ Agent 在 PPO 开始前冻结本轮预期、通过比例和回放初态，并把
 ```powershell
 $plan = python -m eureka.validation.round_gate freeze --ledger $ledger --round $number --expectations $criteria --cases $cases --source-round $source
 # 开跑时传入 --round-gate $plan，使用与计划一致的 --startup-forward-m-s。
-python -m eureka.validation.foundation review --desktop $exe --config $config --machine $machine --round $runDir --cases $cases --output $review --replay-workers 1
+python -m eureka.validation.startup_report review --desktop $exe --config $config --machine $machine --round $runDir --cases $cases --output $review --replay-workers 1
 ```
 
 评分器从最终 checkpoint 的原生回放写入 `round-result.json`，同时向 stdout 输出一行 `eureka_round_result` JSON。`walking` 和 `expectations_met` 分别提供通过数、样本数和比例，`groups` 记录各组的偏航、触地拍数、前向速度、支撑切换中位数和失败项。`reward` 记录生效参数、源码哈希和逐项触发次数。拍数 0 表示全程没有非足底触地。台账保留每次尝试的结果。

@@ -774,7 +774,7 @@ export class MemoryBackend {
     this.calls.push({ name: "trainingStart", value: input });
     if (!input.virtualMachineId) throw new Error("训练必须选择模拟机");
     if (!input.recipe.trim()) throw new Error("训练 recipe 不能为空");
-    if (!input.teacherMotionProvenance.trim())
+    if (input.datasetPath && !input.teacherMotionProvenance.trim())
       throw new Error("训练 teacher/motion provenance 不能为空");
     const runId = `memory-training-${++memoryTrainingRunSequence}`;
     const policy = input.policyId

@@ -586,7 +586,6 @@ mod training_tests {
         let input = TrainingStartInput {
             initialization: None,
             replace_existing_experiment: false,
-            deepmimic: None,
             program: "uv".into(),
             args: vec!["run".into(), "train".into()],
             virtual_machine_id,

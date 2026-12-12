@@ -1,10 +1,11 @@
 """Eureka recorded starts and per-environment reset histories."""
 
-from dataclasses import dataclass, fields, replace
-from functools import partial
 import hashlib
 import json
 import math
+from dataclasses import dataclass, fields, replace
+from functools import partial
+from typing import cast
 
 from eureka.standup_reward import name_ground_geoms, reward_terms
 
@@ -41,27 +42,47 @@ def read_starts(data):
     ids, groups, starts, weights = set(), set(), [], []
     for group in document["groups"]:
         name, weight, cases = group["id"], group["weight"], group["starts"]
-        if (not isinstance(name, str) or not name or name in groups or type(weight) not in (int, float)
-                or not math.isfinite(weight) or not 0 < weight <= 1 or not isinstance(cases, list) or not cases):
+        if (
+            not isinstance(name, str)
+            or not name
+            or name in groups
+            or type(weight) not in (int, float)
+            or not math.isfinite(weight)
+            or not 0 < weight <= 1
+            or not isinstance(cases, list)
+            or not cases
+        ):
             raise ValueError("invalid Eureka training-start group")
         groups.add(name)
         for case in cases:
             case_id, names = case["id"], case["jointNames"]
             if not isinstance(case_id, str) or not case_id or case_id in ids:
                 raise ValueError("Eureka requires unique training-start IDs")
-            if (not isinstance(names, list) or not names or not all(isinstance(name, str) for name in names)
-                    or len(set(names)) != len(names) or (starts and names != starts[0]["jointNames"])):
+            if (
+                not isinstance(names, list)
+                or not names
+                or not all(isinstance(name, str) for name in names)
+                or len(set(names)) != len(names)
+                or (starts and names != starts[0]["jointNames"])
+            ):
                 raise ValueError(f"invalid joint layout for Eureka start {case_id}")
-            vectors = [(case.get("rootPose"), 7), (case.get("rootVelocity"), 6),
-                       (case.get("jointPositions"), len(names)), (case.get("jointVelocities"), len(names))]
+            vectors = [
+                (case.get("rootPose"), 7),
+                (case.get("rootVelocity"), 6),
+                (case.get("jointPositions"), len(names)),
+                (case.get("jointVelocities"), len(names)),
+            ]
             if "backlash" in case:
                 backlash = case["backlash"]
                 if not isinstance(backlash, dict) or set(backlash) != {"positions", "velocities"}:
                     raise ValueError(f"invalid backlash state for Eureka start {case_id}")
                 vectors.extend((values, len(names)) for values in backlash.values())
             for values, size in vectors:
-                if (not isinstance(values, list) or len(values) != size
-                        or not all(type(x) in (int, float) and math.isfinite(x) for x in values)):
+                if (
+                    not isinstance(values, list)
+                    or len(values) != size
+                    or not all(type(x) in (int, float) and math.isfinite(x) for x in values)
+                ):
                     raise ValueError(f"invalid state vector for Eureka start {case_id}")
             if not math.isclose(math.hypot(*case["rootPose"][3:]), 1, abs_tol=1e-6):
                 raise ValueError(f"invalid root quaternion for Eureka start {case_id}")
@@ -74,10 +95,12 @@ def read_starts(data):
 
 
 def install_starts(cfg, path, run_dir, reward, trace_envs=1):
+    import torch
     from mjlab.envs.mdp.actions import JointPositionAction, JointPositionActionCfg
     from mjlab.managers.recorder_manager import RecorderTerm, RecorderTermCfg
-    from training.body import history_actuator
     from mjlab_microduck.actuator import BacklashEncoderBamActuatorCfg
+
+    from training.body import TargetHistoryActuator, history_actuator
 
     data = path.read_bytes()
     starts, weights = read_starts(data)
@@ -92,8 +115,11 @@ def install_starts(cfg, path, run_dir, reward, trace_envs=1):
     event.params.update(starts=starts, weights=weights)
     cfg.env.events.pop("reset_scene_to_default")
     history = history_actuator(actuator)
-    cfg.env.scene.entities["robot"] = replace(robot, articulation=replace(robot.articulation, actuators=(history,)),
-                                               spec_fn=partial(name_ground_geoms, robot.spec_fn))
+    cfg.env.scene.entities["robot"] = replace(
+        robot,
+        articulation=replace(robot.articulation, actuators=(history,)),
+        spec_fn=partial(name_ground_geoms, robot.spec_fn),
+    )
 
     reward.snapshot(run_dir)
     effective = reward.configuration
@@ -101,7 +127,8 @@ def install_starts(cfg, path, run_dir, reward, trace_envs=1):
     if reward.source is None:
         cfg.env.rewards = reward_terms(reward.recipe)
     else:
-        from eureka.standup_program import START_HEADING_SIGNALS, SUPPORT_TRANSFER_SIGNALS, reward_terms as program_terms
+        from eureka.standup_program import START_HEADING_SIGNALS, SUPPORT_TRANSFER_SIGNALS
+        from eureka.standup_program import reward_terms as program_terms
 
         cfg.env.rewards = program_terms(run_dir, effective)
         if START_HEADING_SIGNALS[0] in effective["signals"]:
@@ -115,7 +142,8 @@ def install_starts(cfg, path, run_dir, reward, trace_envs=1):
     class RecordedPositionAction(JointPositionAction):
         def apply_actions(self):
             super().apply_actions()
-            self._entity.actuators[0].physics_pending = True
+            actuator = cast(TargetHistoryActuator, self._entity.actuators[0])
+            actuator.physics_pending = True
 
     @dataclass(kw_only=True)
     class RecordedPositionActionCfg(JointPositionActionCfg):
@@ -123,31 +151,39 @@ def install_starts(cfg, path, run_dir, reward, trace_envs=1):
             return RecordedPositionAction(self, env)
 
     action = cfg.env.actions["joint_pos"]
-    cfg.env.actions["joint_pos"] = RecordedPositionActionCfg(**{
-        field.name: getattr(action, field.name) for field in fields(action) if field.init
-    })
+    cfg.env.actions["joint_pos"] = RecordedPositionActionCfg(
+        **{field.name: getattr(action, field.name) for field in fields(action) if field.init}
+    )
 
     class ResetHistory(RecorderTerm):
         def record_post_reset(self, env_ids):
             from training.runtime import observation_slice
 
             env = self._env
-            term = env.action_manager.get_term("joint_pos")
+            term = cast(RecordedPositionAction, env.action_manager.get_term("joint_pos"))
             robot = env.scene["robot"]
             pos = output_positions(robot, env_ids, term.target_ids, term.target_names)
-            offset = term.offset if term.offset.ndim == 1 else term.offset[env_ids]
+            default_offset = cast(torch.Tensor, term.offset)
+            offset = default_offset if default_offset.ndim == 1 else default_offset[env_ids]
             action = (pos - offset) / term.scale
-            for buffer in (env.action_manager.action, env.action_manager.prev_action, env.action_manager.prev_prev_action):
+            for buffer in (
+                env.action_manager.action,
+                env.action_manager.prev_action,
+                env.action_manager.prev_prev_action,
+            ):
                 buffer[env_ids] = action
             term.raw_action[env_ids] = action
-            actuator, = robot.actuators
+            (actuator,) = robot.actuators
             targets = output_positions(robot, env_ids, actuator.target_ids, actuator.history_target_names)
             actuator.seed_targets(env_ids, targets[:, None].expand(-1, actuator.cfg.delay_max_lag, -1))
+            # Both observation groups concatenate their terms into tensors.
+            observations = cast("dict[str, torch.Tensor]", env.obs_buf)
             for group in ("actor", "critic"):
                 columns = observation_slice(env.observation_manager, group, "actions")
-                env.obs_buf[group][env_ids, columns] = action
+                observations[group][env_ids, columns] = action
             delayed_velocity = observation_slice(env.observation_manager, "actor", "joint_vel")
-            env.obs_buf["actor"][env_ids, delayed_velocity] = 0
+            observations["actor"][env_ids, delayed_velocity] = 0
+
     cfg.env.recorders["recorded_start_history"] = RecorderTermCfg(func=ResetHistory)
 
     from eureka.standup_trace import install_trace
@@ -186,10 +222,12 @@ def restore_start(env, env_ids, starts, weights, track_heading=False):
         device = env.device
         root = torch.tensor([case["rootPose"] + case["rootVelocity"] for case in starts], device=device)
         root[:, 10:13] = quat_apply(root[:, 3:7], root[:, 10:13])
-        q = torch.tensor([case["jointPositions"] + case.get("backlash", {}).get("positions", [])
-                          for case in starts], device=device)[:, indices]
-        dq = torch.tensor([case["jointVelocities"] + case.get("backlash", {}).get("velocities", [])
-                           for case in starts], device=device)[:, indices]
+        q = torch.tensor(
+            [case["jointPositions"] + case.get("backlash", {}).get("positions", []) for case in starts], device=device
+        )[:, indices]
+        dq = torch.tensor(
+            [case["jointVelocities"] + case.get("backlash", {}).get("velocities", []) for case in starts], device=device
+        )[:, indices]
         env._standup_starts = root, q, dq
         env._standup_rng = torch.Generator(device=device).manual_seed(int(env.cfg.seed or 0) + 1)
         env._standup_weights = torch.tensor(weights, dtype=torch.float32, device=device)

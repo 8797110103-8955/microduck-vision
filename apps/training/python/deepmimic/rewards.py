@@ -1,7 +1,6 @@
 """Pure reference errors and manager terms evaluated before any episode reset."""
 
 import torch
-
 from mjlab.utils.lab_api.math import quat_apply, quat_conjugate, quat_error_magnitude, quat_mul
 
 from .motion import rotate_heading
@@ -36,8 +35,7 @@ def squared_errors(student, reference, heading):
 
 
 def exponentials(errors, recipe):
-    return {name: torch.exp(-error / recipe["reference"][name]["scale"] ** 2)
-            for name, error in errors.items()}
+    return {name: torch.exp(-error / recipe["reference"][name]["scale"] ** 2) for name, error in errors.items()}
 
 
 def reference_reward(env, component):

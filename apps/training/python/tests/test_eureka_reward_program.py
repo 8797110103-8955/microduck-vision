@@ -1,25 +1,51 @@
 import json
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
 import torch
 
-from eureka.validation import foundation
-from eureka.validation.standup_review import audit_rewards, program_reward_sample
+from eureka.rewards import REWARD_ROOT, REWARDS, select_registered_reward
 from eureka.standup_program import (
-    BODY_ACTION_DELTA_SIGNALS, BODY_ACTION_REGIONS, body_action_channels,
-    LAUNCH_ACTION_SIGNALS, SIGNALS, SOURCE_FILE, START_HEADING_SIGNALS, compute_terms, load_snapshot,
-    root_heading, select_reward,
+    BODY_ACTION_DELTA_SIGNALS,
+    BODY_ACTION_REGIONS,
+    LAUNCH_ACTION_SIGNALS,
+    SIGNALS,
+    SOURCE_FILE,
+    START_HEADING_SIGNALS,
+    body_action_channels,
+    compute_terms,
+    load_snapshot,
+    root_heading,
+    round_reward,
+    select_reward,
 )
+from eureka.validation.standup_review import audit_rewards, program_reward_sample
 
-
-CANDIDATE = Path(foundation.__file__)
+CANDIDATE = REWARD_ROOT / "batch_012" / "launch_transfer.py"
 
 
 class EurekaRewardProgramTests(unittest.TestCase):
+    def test_registered_presets_snapshot_and_evaluate_with_their_registered_inputs(self):
+        for reward_id in REWARDS:
+            with self.subTest(reward=reward_id), TemporaryDirectory() as directory:
+                round_dir = Path(directory)
+                selected = select_registered_reward(reward_id, 0.02, startup_forward_m_s=None)
+                selected.snapshot(round_dir)
+                config = round_reward(round_dir).configuration
+                self.assertEqual(config["reward"], reward_id)
+                self.assertEqual(config["startup_forward_m_s"], 0.25)
+                selected.snapshot(round_dir)
+                row = torch.zeros((1, len(config["signals"])))
+                for signal, value in {"start_height_m": 0.06, "episode_step": 5, "left_sole": 1}.items():
+                    if signal in config["signals"]:
+                        row[0, config["signals"].index(signal)] = value
+                evaluate = load_snapshot(round_dir, config)
+                result = compute_terms(evaluate, config["terms"], row, config["parameters"], config["signals"])
+                self.assertEqual(result.shape, (1, len(config["terms"])))
+
     def test_batch_030_reward_runs_as_a_single_file(self):
-        source = CANDIDATE.parent / "batch_030" / "reward.py"
+        source = REWARD_ROOT / "batch_030" / "reward.py"
         selected = select_reward(source, 0.02, startup_forward_m_s=0.25)
         config = selected.configuration
         with TemporaryDirectory() as directory:
@@ -34,7 +60,7 @@ class EurekaRewardProgramTests(unittest.TestCase):
         self.assertLess(terms[0, config["terms"].index("middle_rise_ankle_reference")], 0)
 
     def test_post_support_scores_reward_forward_heading_recovery_and_charge_drift(self):
-        source = CANDIDATE.parent / "batch_029" / "phase_scored_startup.py"
+        source = REWARD_ROOT / "batch_029" / "phase_scored_startup.py"
         selection = select_reward(source, 0.02, startup_forward_m_s=0.25)
         cfg = selection.configuration
         terms, cols = cfg["terms"], cfg["signals"]
@@ -50,11 +76,24 @@ class EurekaRewardProgramTests(unittest.TestCase):
             inputs[:, cols.index("start_heading_error_rad")] = torch.tensor([0.2, 0.2, 0.2, 0.3, 0.2])
             inputs[:, cols.index("previous_start_heading_error_rad")] = torch.tensor([0.3, 0.3, 0.3, 0.2, 0.3])
             inputs[4, cols.index("start_lateral_m_s")] = 0.16
-            scored = dict(zip(terms, compute_terms(evaluate, terms, inputs, {
-                "rise_actions": [[0.0] * 14], "crouch_actions": [[0.0] * 14],
-            }, cols).T, strict=True))
-        torch.testing.assert_close(scored["stepping_heading_recovery"], torch.tensor([0., .75, 0., 0., 0.]))
-        torch.testing.assert_close(scored["walking_heading_recovery"], torch.tensor([0., 0., 0., -.45, .45]))
+            scored = dict(
+                zip(
+                    terms,
+                    compute_terms(
+                        evaluate,
+                        terms,
+                        inputs,
+                        {
+                            "rise_actions": [[0.0] * 14],
+                            "crouch_actions": [[0.0] * 14],
+                        },
+                        cols,
+                    ).T,
+                    strict=True,
+                )
+            )
+        torch.testing.assert_close(scored["stepping_heading_recovery"], torch.tensor([0.0, 0.75, 0.0, 0.0, 0.0]))
+        torch.testing.assert_close(scored["walking_heading_recovery"], torch.tensor([0.0, 0.0, 0.0, -0.45, 0.45]))
         self.assertGreater(scored["stepping_forward"][1], 0)
         self.assertEqual(scored["stepping_forward"][2], 0)
         self.assertGreater(scored["walking_forward"][3], scored["walking_forward"][4])
@@ -65,7 +104,7 @@ class EurekaRewardProgramTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "XL330 policy joints"):
             body_action_channels(reverse_names[:-1] + (reverse_names[0],))
 
-        source = CANDIDATE.parent / "batch_020" / "regional_action_control.py"
+        source = REWARD_ROOT / "batch_020" / "regional_action_control.py"
         selected = select_reward(source, 0.02, startup_forward_m_s=0.25)
         columns = selected.configuration["signals"]
         terms = selected.configuration["terms"]
@@ -79,19 +118,34 @@ class EurekaRewardProgramTests(unittest.TestCase):
             run = Path(directory)
             selected.snapshot(run)
             evaluate = load_snapshot(run, selected.configuration)
-            result = compute_terms(evaluate, terms, inputs, {
-                "rise_actions": [[0.0] * 14], "crouch_actions": [[0.0] * 14],
-            }, columns)
-        controls = result[:, terms.index("left_leg_action_control"):terms.index("head_neck_action_control") + 1]
-        torch.testing.assert_close(controls, torch.tensor([
-            [0., 0., 0.], [-0.0108, 0., -0.01071], [0., -0.0108, -0.01071], [0., 0., 0.],
-        ]))
+            result = compute_terms(
+                evaluate,
+                terms,
+                inputs,
+                {
+                    "rise_actions": [[0.0] * 14],
+                    "crouch_actions": [[0.0] * 14],
+                },
+                columns,
+            )
+        controls = result[:, terms.index("left_leg_action_control") : terms.index("head_neck_action_control") + 1]
+        torch.testing.assert_close(
+            controls,
+            torch.tensor(
+                [
+                    [0.0, 0.0, 0.0],
+                    [-0.0108, 0.0, -0.01071],
+                    [0.0, -0.0108, -0.01071],
+                    [0.0, 0.0, 0.0],
+                ]
+            ),
+        )
 
     def test_launch_guide_uses_traced_actions_only_for_the_first_five_low_seat_steps(self):
-        source = CANDIDATE.parent / "batch_012" / "teacher_launch.py"
+        source = REWARD_ROOT / "batch_012" / "teacher_launch.py"
         selected = select_reward(source, 0.02, startup_forward_m_s=0.25)
         columns = selected.configuration["signals"]
-        self.assertEqual(tuple(columns[-len(LAUNCH_ACTION_SIGNALS):]), LAUNCH_ACTION_SIGNALS)
+        self.assertEqual(tuple(columns[-len(LAUNCH_ACTION_SIGNALS) :]), LAUNCH_ACTION_SIGNALS)
         with TemporaryDirectory() as directory:
             run = Path(directory)
             selected.snapshot(run)
@@ -102,11 +156,10 @@ class EurekaRewardProgramTests(unittest.TestCase):
             inputs[:, columns.index("launch_action_0")] = 1
             terms = selected.configuration["terms"]
             result = compute_terms(evaluate, terms, inputs, {"launch_guide": [[0.0] * 14] * 5}, columns)
-            torch.testing.assert_close(result[:, terms.index("early_action_guide")],
-                                       torch.tensor([-3 / 14, 0, 0]))
+            torch.testing.assert_close(result[:, terms.index("early_action_guide")], torch.tensor([-3 / 14, 0, 0]))
 
     def test_candidate_can_opt_into_recorded_forward_direction(self):
-        source = CANDIDATE.parent / "batch_012" / "launch_heading.py"
+        source = REWARD_ROOT / "batch_012" / "launch_heading.py"
         selected = select_reward(source, 0.02, startup_forward_m_s=0.25)
         columns = selected.configuration["signals"]
         self.assertEqual(tuple(columns[-2:]), START_HEADING_SIGNALS)
@@ -120,7 +173,7 @@ class EurekaRewardProgramTests(unittest.TestCase):
             terms = selected.configuration["terms"]
             result = compute_terms(evaluate, terms, inputs, {}, columns)
             self.assertEqual(result[:, terms.index("start_heading")].tolist(), [0.0, -2.0])
-        half = 2 ** -0.5
+        half = 2**-0.5
         headings = root_heading(torch.tensor([[1.0, 0, 0, 0], [half, 0, 0, half]], dtype=torch.float64))
         torch.testing.assert_close(headings, torch.tensor([0.0, torch.pi / 2], dtype=torch.float64))
 
@@ -131,8 +184,9 @@ class EurekaRewardProgramTests(unittest.TestCase):
             source = CANDIDATE.read_bytes()
             module.write_bytes(source)
             request = root / "request.json"
-            request.write_text(json.dumps({"module": module.name, "parameters": {"completion_rate": 2.0}}),
-                               encoding="utf-8")
+            request.write_text(
+                json.dumps({"module": module.name, "parameters": {"foot_support": 1.0}}), encoding="utf-8"
+            )
             run = root / "round"
             selected = select_reward(request, 0.02, startup_forward_m_s=0.25)
             selected.snapshot(run)
@@ -142,25 +196,40 @@ class EurekaRewardProgramTests(unittest.TestCase):
                 select_reward(request, 0.02, startup_forward_m_s=0.25).snapshot(run)
 
             config = selected.configuration
-            header = {"version": 3, "reward_sha256": config["sha256"],
-                      "reward_columns": config["terms"], "input_columns": config["signals"]}
+            header = {
+                "version": 3,
+                "reward_sha256": config["sha256"],
+                "reward_columns": config["terms"],
+                "input_columns": config["signals"],
+            }
             signals = {"action_delta_squared": 0.5, "command_forward_m_s": 0.25, "walking_complete": 1}
             inputs = [signals.get(field, 0) for field in config["signals"]]
-            raw = [0.0, 0.0, 0.0, 0.0, 0.0, -0.01, 2.0]
+            raw = [0.0] * len(config["terms"])
+            action_change = config["terms"].index("action_change")
+            completion = config["terms"].index("complete_walk")
+            raw[action_change] = -0.01
+            raw[completion] = 80.0
             total = (torch.tensor(raw, dtype=torch.float32) * 0.02).sum().item()
-            row = {"step": 1, "env": 0, "start": "test", "inputs": inputs, "raw": raw,
-                   "contribution": [value * 0.02 for value in raw], "total": total}
+            row = {
+                "step": 1,
+                "env": 0,
+                "start": "test",
+                "inputs": inputs,
+                "raw": raw,
+                "contribution": [value * 0.02 for value in raw],
+                "total": total,
+            }
             trace = run / "reward-steps.jsonl"
             trace.write_text("\n".join(map(json.dumps, (header, row))), encoding="utf-8")
             self.assertIsNone(audit_rewards(run)["first_mismatch"])
-            row["raw"][-2] = 0.25
+            row["raw"][action_change] = 0.25
             trace.write_text("\n".join(map(json.dumps, (header, row))), encoding="utf-8")
             self.assertEqual(audit_rewards(run)["first_mismatch"]["signal"], "raw")
-            row["raw"][-2] = -0.01
-            row["contribution"][-1] += 1e-8
+            row["raw"][action_change] = -0.01
+            row["contribution"][action_change] += 1e-8
             trace.write_text("\n".join(map(json.dumps, (header, row))), encoding="utf-8")
             self.assertEqual(audit_rewards(run)["first_mismatch"]["signal"], "contribution")
-            row["contribution"][-1] = raw[-1] * 0.02
+            row["contribution"][action_change] = raw[action_change] * 0.02
             row["total"] += 1e-8
             trace.write_text("\n".join(map(json.dumps, (header, row))), encoding="utf-8")
             self.assertEqual(audit_rewards(run)["first_mismatch"]["signal"], "total")
@@ -176,22 +245,36 @@ class EurekaRewardProgramTests(unittest.TestCase):
             compute_terms(lambda _signals, _params: {"x": torch.full((2,), torch.inf)}, ["x"], inputs, {})
 
     def test_replay_totals_accumulate_completion_bonus_in_float32(self):
-        recorded = [0.011914968490600586, 0.44273126125335693, 1.182260513305664, 0.0, 0.0,
-                    -9.46759755606763e-05, 80.0, -0.0006265573319979012, 0.0]
+        recorded = [
+            0.011914968490600586,
+            0.44273126125335693,
+            1.182260513305664,
+            0.0,
+            0.0,
+            -9.46759755606763e-05,
+            80.0,
+            -0.0006265573319979012,
+            0.0,
+        ]
         rates = recorded.copy()
         rates[2] = 1.182260274887085
         terms = [str(i) for i in range(len(rates))]
         config = {"step_dt_s": 0.02, "terms": terms, "parameters": {}, "signals": SIGNALS}
 
         def evaluate(signals, parameters):
-            return {name: torch.full_like(signals["height_m"], rate)
-                    for name, rate in zip(terms, rates, strict=True)}
+            return {name: torch.full_like(signals["height_m"], rate) for name, rate in zip(terms, rates, strict=True)}
 
         contributions = [rate * config["step_dt_s"] for rate in recorded]
-        row = {"inputs": [0] * len(SIGNALS), "raw": recorded, "contribution": contributions,
-               "total": 1.6327236890792847}
+        row = {
+            "inputs": [0] * len(SIGNALS),
+            "raw": recorded,
+            "contribution": contributions,
+            "total": 1.6327236890792847,
+        }
         _, recomputed, total, checks = program_reward_sample(row, config, evaluate)
         self.assertNotEqual(recomputed, contributions)
         self.assertEqual(total, 1.6327235698699951)
-        self.assertEqual(checks, (("contribution", contributions, contributions, 0.0),
-                                  ("total", [row["total"]], [row["total"]], 0.0)))
+        self.assertEqual(
+            checks,
+            (("contribution", contributions, contributions, 0.0), ("total", [row["total"]], [row["total"]], 0.0)),
+        )

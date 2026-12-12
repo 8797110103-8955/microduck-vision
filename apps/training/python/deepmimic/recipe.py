@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 
+from training.parameters import DEFAULT_TASK_ITERATIONS, DEFAULT_TASK_SEED
 from training.runtime import DEFAULT_NUM_ENVS
 
 
@@ -15,9 +16,9 @@ def default_recipe():
         "head_command": [0.0] * 4,
         "body_command": [0.0] * 6,
         "num_envs": DEFAULT_NUM_ENVS,
-        "iterations": 100,
-        "seed": 0,
-        "domain_randomization": False,
+        "iterations": DEFAULT_TASK_ITERATIONS,
+        "seed": DEFAULT_TASK_SEED,
+        "domain_randomization": DEFAULT_TASK_SEED > 0,
         "initialization": "random_actor_and_critic",
         "behavior_cloning": False,
         "random_initial_episode_age": False,
@@ -61,6 +62,7 @@ def resolved_recipe(cfg, recipe=None):
         num_envs=cfg.env.scene.num_envs,
         iterations=cfg.agent.max_iterations,
         seed=cfg.agent.seed,
+        domain_randomization=cfg.agent.seed > 0,
         control_s=cfg.env.decimation * cfg.env.sim.mujoco.timestep,
         physics_s=cfg.env.sim.mujoco.timestep,
         manager_terms={
@@ -72,7 +74,8 @@ def resolved_recipe(cfg, recipe=None):
         },
         actor_observation_delay={
             name: [term.delay_min_lag, term.delay_max_lag]
-            for name, term in cfg.env.observations["actor"].terms.items() if term is not None
+            for name, term in cfg.env.observations["actor"].terms.items()
+            if term is not None
         },
         algorithm=cfg.agent.algorithm.class_name,
         resume=cfg.agent.resume,

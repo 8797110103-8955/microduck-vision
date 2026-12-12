@@ -1,14 +1,14 @@
 import json
 import os
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
 from eureka.run import review_updates
 from eureka.standup_program import digest, select_reward
-from eureka.validation.foundation import verify_replication
 from eureka.validation.ppo_report import checkpoint_reports, compare, summarize
 from eureka.validation.round_gate import ppo_reviews, save
+from eureka.validation.startup_report import verify_replication
 
 
 def write(path, value):
@@ -22,14 +22,24 @@ def sample_run(round_dir, seed, peak, *, reward=None, run_id=None, initial=b"ini
     reward = reward or select_reward(None, 0.02)
     reward.snapshot(round_dir)
     write(round_dir / "round.json", {"runId": run_id})
-    write(round_dir / "round-input.json", {
-        "execution_fingerprint": "xl330", "reference": {"starts_sha256": "starts"},
-        "agent": {"seed": seed}, "environment": {"seed": seed, "recorders": {}},
-    })
-    write(round_dir / "run-result.json", {
-        "task_id": "Microduck-Eureka-StandUp-Flat-v1", "status": "finished", "completed_updates": 10,
-        "effective": {"iterations": 10, "seed": seed, "environment_seed": seed},
-    })
+    write(
+        round_dir / "round-input.json",
+        {
+            "execution_fingerprint": "xl330",
+            "reference": {"starts_sha256": "starts"},
+            "agent": {"seed": seed},
+            "environment": {"seed": seed, "recorders": {}},
+        },
+    )
+    write(
+        round_dir / "run-result.json",
+        {
+            "task_id": "Microduck-Eureka-StandUp-Flat-v1",
+            "status": "finished",
+            "completed_updates": 10,
+            "effective": {"iterations": 10, "seed": seed, "environment_seed": seed},
+        },
+    )
     for update in range(11):
         model = b"mock onnx" if update else initial
         policy = digest(model)
@@ -39,19 +49,39 @@ def sample_run(round_dir, seed, peak, *, reward=None, run_id=None, initial=b"ini
         (round_dir / f"{checkpoint}.pt").write_bytes(b"weights")
         (snapshot / "policy.onnx").write_bytes(model)
         write(snapshot / "artifact.json", {"onnx_sha256": policy})
-        write(snapshot / "checkpoint.json", {
-            "id": checkpoint, "iteration": update, "file": f"{checkpoint}.pt", "sha256": digest(b"weights"),
-        })
+        write(
+            snapshot / "checkpoint.json",
+            {
+                "id": checkpoint,
+                "iteration": update,
+                "file": f"{checkpoint}.pt",
+                "sha256": digest(b"weights"),
+            },
+        )
         if update == 0:
             continue
         fraction = peak if update in (seed, seed + 1) else 0.1
-        write(round_dir / "reviews" / "ppo" / "diagnostic" / "plan" / f"{checkpoint}.json", {
-            "run_id": run_id, "policy_sha256": policy, "update": update, "checkpoint": checkpoint,
-            "stage": "diagnostic", "plan_sha256": "plan", "seed": seed, "reward": reward.configuration,
-            "status": "complete", "environment_steps": update * 24, "walking": {},
-            "expectations_met": {"fraction": fraction}, "groups": {}, "reward_error": None,
-            "replay_errors": [], "reward_audit": {"terms": {"action_change": {"contribution_mean": -peak}}},
-        })
+        write(
+            round_dir / "reviews" / "ppo" / "diagnostic" / "plan" / f"{checkpoint}.json",
+            {
+                "run_id": run_id,
+                "policy_sha256": policy,
+                "update": update,
+                "checkpoint": checkpoint,
+                "stage": "diagnostic",
+                "plan_sha256": "plan",
+                "seed": seed,
+                "reward": reward.configuration,
+                "status": "complete",
+                "environment_steps": update * 24,
+                "walking": {},
+                "expectations_met": {"fraction": fraction},
+                "groups": {},
+                "reward_error": None,
+                "replay_errors": [],
+                "reward_audit": {"terms": {"action_change": {"contribution_mean": -peak}}},
+            },
+        )
 
 
 class EurekaPpoReportTests(unittest.TestCase):
@@ -76,8 +106,9 @@ class EurekaPpoReportTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             module = root / "reward.py"
-            module.write_text('REWARD_TERMS = ("action_change",)\ndef evaluate(signals, parameters): return {}\n',
-                              encoding="utf-8")
+            module.write_text(
+                'REWARD_TERMS = ("action_change",)\ndef evaluate(signals, parameters): return {}\n', encoding="utf-8"
+            )
             config = root / "reward.json"
             runs = []
             for run_id, peak in (("incumbent", 0.8), ("a", 0.7), ("b", 0.7), ("c", 0.3)):
@@ -124,8 +155,7 @@ class EurekaPpoReportTests(unittest.TestCase):
             a, b = root / "a", root / "b"
             sample_run(a, 1, 0.4, run_id="a")
             sample_run(b, 1, 0.5, run_id="b", reward=select_reward(config, 0.02))
-            for run, params in ((a, {"weights": [0.5, 0.5]}),
-                                (b, {"weights": [0.5, 0.5], "track_heading": True})):
+            for run, params in ((a, {"weights": [0.5, 0.5]}), (b, {"weights": [0.5, 0.5], "track_heading": True})):
                 path = run / "round-input.json"
                 payload = json.loads(path.read_bytes())
                 payload["environment"]["events"] = {"recorded_start": {"params": params}}
@@ -160,8 +190,9 @@ class EurekaPpoReportTests(unittest.TestCase):
             write(report, result)
             verify_replication(report, "run-1", "update-001", digest(b"mock onnx"), result["reward_sha256"], plan)
             with self.assertRaisesRegex(ValueError, "not part of the five-run replication"):
-                verify_replication(report, "run-other", "update-001", digest(b"mock onnx"),
-                                   result["reward_sha256"], plan)
+                verify_replication(
+                    report, "run-other", "update-001", digest(b"mock onnx"), result["reward_sha256"], plan
+                )
 
             with self.assertRaisesRegex(ValueError, "independent run"):
                 summarize([*runs, runs[0]], plan, seeds)

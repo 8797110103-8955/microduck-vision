@@ -1,10 +1,10 @@
 import json
+import tempfile
+import unittest
 from dataclasses import dataclass
 from enum import Enum
 from functools import partial
 from pathlib import Path
-import tempfile
-import unittest
 
 import numpy as np
 
@@ -23,9 +23,16 @@ class Settings:
 
 class TrainingRuntimeTests(unittest.TestCase):
     def test_description_records_effective_values_and_callable_identity(self):
-        value = describe_value({"settings": Settings(7, Mode.TRAIN), "path": Path("logs/run"),
-            "array": np.array([1, 2]), "slice": slice(0, 14), "function": partial(pow, 2),
-            "nonfinite": float("inf")})
+        value = describe_value(
+            {
+                "settings": Settings(7, Mode.TRAIN),
+                "path": Path("logs/run"),
+                "array": np.array([1, 2]),
+                "slice": slice(0, 14),
+                "function": partial(pow, 2),
+                "nonfinite": float("inf"),
+            }
+        )
         self.assertEqual(value["settings"]["seed"], 7)
         self.assertEqual(value["settings"]["mode"], "train")
         self.assertEqual(value["path"], "logs/run")

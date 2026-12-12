@@ -100,7 +100,6 @@ describe("registered training tasks", () => {
     await buttonByText(wrapper, "训练").trigger("click");
     await flushPromises();
     expectLoading(wrapper);
-    expect(buttonByText(wrapper, "基线对照").element.disabled).toBe(true);
     expect(buttonByText(wrapper, "策略发布").element.disabled).toBe(true);
     loadRounds([]);
     await flushPromises();

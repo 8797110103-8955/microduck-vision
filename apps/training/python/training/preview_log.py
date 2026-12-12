@@ -1,12 +1,11 @@
 """Read native preview evidence from one JSON Lines log."""
 
-from dataclasses import dataclass
 import hashlib
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 from .logs import read_log_records
-
 
 PREVIEW_CATEGORY = "training.preview"
 

@@ -4,16 +4,18 @@ import argparse
 import json
 from pathlib import Path
 from statistics import mean
+from typing import Any
 
 from eureka.run import review_updates
 from eureka.standup_program import round_reward
+
 from .round_gate import checkpoint_identity, fingerprint, ppo_reviews, verify_plan
 from .standup_review import read
 
 
 def checkpoint_reports(round_dir, plan=None, stage="diagnostic"):
     folder = ppo_reviews(round_dir, stage)
-    pattern = f'{plan["sha256"]}/update-*.json' if plan else "*/update-*.json"
+    pattern = f"{plan['sha256']}/update-*.json" if plan else "*/update-*.json"
     return sorted(map(read, folder.glob(pattern)), key=lambda point: (point["plan_sha256"], point["update"]))
 
 
@@ -27,44 +29,77 @@ def run_curve(round_dir, plan, *, with_feedback=False):
     reward = reward_config["sha256"]
     planned = review_updates(effective["iterations"])
     available = {point["checkpoint"]: point for point in checkpoint_reports(round_dir, plan)}
-    points = []
+    points: list[dict[str, Any]] = []
     for update in planned:
         checkpoint = f"update-{update:03}"
         point = available.get(checkpoint)
         if point is None:
-            reason = ("not scored" if (round_dir / "checkpoints" / checkpoint / "checkpoint.json").is_file()
-                      else "not saved")
+            reason = (
+                "not scored" if (round_dir / "checkpoints" / checkpoint / "checkpoint.json").is_file() else "not saved"
+            )
             points.append({"checkpoint": checkpoint, "update": update, "status": "missing", "reason": reason})
             continue
         try:
             _, policy = checkpoint_identity(round_dir, checkpoint)
-            if (point["run_id"], point["update"], point["policy_sha256"], point["seed"],
-                point["reward"]["sha256"], point["plan_sha256"], point["stage"]) != (
-                    run_id, update, policy, effective["seed"], reward, plan["sha256"], "diagnostic"
-            ):
+            if (
+                point["run_id"],
+                point["update"],
+                point["policy_sha256"],
+                point["seed"],
+                point["reward"]["sha256"],
+                point["plan_sha256"],
+                point["stage"],
+            ) != (run_id, update, policy, effective["seed"], reward, plan["sha256"], "diagnostic"):
                 raise ValueError("saved evidence does not match this run and checkpoint")
         except (OSError, KeyError, ValueError) as error:
             points.append({"checkpoint": checkpoint, "update": update, "status": "invalid", "reason": str(error)})
             continue
-        points.append({key: point[key] for key in (
-            "checkpoint", "update", "policy_sha256", "status", "environment_steps",
-            "walking", "expectations_met", "groups", "reward_error", "replay_errors",
-        )})
+        points.append(
+            {
+                key: point[key]
+                for key in (
+                    "checkpoint",
+                    "update",
+                    "policy_sha256",
+                    "status",
+                    "environment_steps",
+                    "walking",
+                    "expectations_met",
+                    "groups",
+                    "reward_error",
+                    "replay_errors",
+                )
+            }
+        )
         if with_feedback:
             points[-1]["reward_audit"] = point["reward_audit"]
             review = ppo_reviews(round_dir, "diagnostic") / plan["sha256"]
             points[-1]["report"] = str(review / f"{checkpoint}.json")
     scored = [point for point in points if point["status"] == "complete"]
     best = max(scored, key=lambda point: point["expectations_met"]["fraction"], default=None)
-    reference = {key: value for key, value in training_input["reference"].items()
-                 if key not in ("reward_sha256", "startup_gate_sha256")}
+    reference = {
+        key: value
+        for key, value in training_input["reference"].items()
+        if key not in ("reward_sha256", "startup_gate_sha256")
+    }
     inheritance = actual.get("initialization")
     if inheritance is not None:
-        inheritance = {key: inheritance.get(key) for key in (
-            "mode", "parent_run_id", "checkpoint_id", "checkpoint_sha256", "reset_normalization", "components",
-        )}
-    environment = {key: value for key, value in training_input["environment"].items()
-                   if key not in ("seed", "rewards", "recorders")}
+        inheritance = {
+            key: inheritance.get(key)
+            for key in (
+                "mode",
+                "parent_run_id",
+                "checkpoint_id",
+                "checkpoint_sha256",
+                "reset_normalization",
+                "components",
+            )
+        }
+    environment = {
+        key: value
+        for key, value in training_input["environment"].items()
+        if key not in ("seed", "rewards", "recorders")
+    }
     events = environment.get("events", {})
     recorded_start = events.get("recorded_start")
     if recorded_start is not None and "track_heading" in recorded_start["params"]:
@@ -77,25 +112,39 @@ def run_curve(round_dir, plan, *, with_feedback=False):
         "effective": {key: value for key, value in effective.items() if key not in ("seed", "environment_seed")},
         "agent": {key: value for key, value in training_input["agent"].items() if key != "seed"},
         "environment": environment,
-        "recorders": {key: value for key, value in training_input["environment"]["recorders"].items()
-                      if key != "standup_reward_trace"},
-        "actual_envs": actual.get("actual_envs"), "workers": actual.get("workers"),
-        "reference": reference, "initialization": inheritance,
+        "recorders": {
+            key: value
+            for key, value in training_input["environment"]["recorders"].items()
+            if key != "standup_reward_trace"
+        },
+        "actual_envs": actual.get("actual_envs"),
+        "workers": actual.get("workers"),
+        "reference": reference,
+        "initialization": inheritance,
     }
     result = {
-        "run_id": run_id, "directory": str(round_dir), "seed": effective["seed"],
-        "reward_sha256": reward, "configuration_sha256": fingerprint(configuration),
-        "training_status": actual["status"], "training_failure": actual.get("error"),
-        "points": points, "best": best,
-        "complete": (actual["status"] == "finished" and actual["completed_updates"] == effective["iterations"]
-                     and not (actual.get("initialization") or {}).get("mode") == "resume"
-                     and len(scored) == len(planned) == 10),
+        "run_id": run_id,
+        "directory": str(round_dir),
+        "seed": effective["seed"],
+        "reward_sha256": reward,
+        "configuration_sha256": fingerprint(configuration),
+        "training_status": actual["status"],
+        "training_failure": actual.get("error"),
+        "points": points,
+        "best": best,
+        "complete": (
+            actual["status"] == "finished"
+            and actual["completed_updates"] == effective["iterations"]
+            and (actual.get("initialization") or {}).get("mode") != "resume"
+            and len(scored) == len(planned) == 10
+        ),
     }
     if with_feedback:
         result["reward"] = reward_config
         result["reward_input"] = (
             {"module": str(round_dir / reward_config["module"]), "parameters": reward_config["parameters"]}
-            if reward_config.get("kind") == "python" else {"overrides": reward_config["parameters"]}
+            if reward_config.get("kind") == "python"
+            else {"overrides": reward_config["parameters"]}
         )
         result["effective"] = effective
         result["reference"] = reference
@@ -118,8 +167,12 @@ def candidate_curve(round_dir, plan):
 
 
 def comparison_protocol(curve):
-    return (curve["configuration_sha256"], curve["seed"], curve["effective"]["environment_seed"],
-            curve["initial_policy_sha256"])
+    return (
+        curve["configuration_sha256"],
+        curve["seed"],
+        curve["effective"]["environment_seed"],
+        curve["initial_policy_sha256"],
+    )
 
 
 def compare(rounds, plan, seed, *, incumbent=None):
@@ -150,14 +203,19 @@ def compare(rounds, plan, seed, *, incumbent=None):
     reference = candidate_curve(incumbent.resolve(), plan) if incumbent is not None else None
     comparable = bool(reference and reference["complete"] and comparison_protocol(reference) in protocols)
     incumbent_score = score(reference) if comparable else None
-    improvement = leading_score - incumbent_score if comparable else None
+    improvement = leading_score - incumbent_score if leading_score is not None and incumbent_score is not None else None
     return {
-        "event": "eureka_reward_comparison", "plan_sha256": plan["sha256"], "seed": seed,
+        "event": "eureka_reward_comparison",
+        "plan_sha256": plan["sha256"],
+        "seed": seed,
         "metric": "expectations_met.fraction",
         "ranked_reward_sha256": [curve["reward_sha256"] for curve in ranked],
-        "leading_reward_sha256": leaders, "leading_score": leading_score,
-        "incumbent": reference, "incumbent_comparable": comparable,
-        "incumbent_score": incumbent_score, "score_delta_vs_incumbent": improvement,
+        "leading_reward_sha256": leaders,
+        "leading_score": leading_score,
+        "incumbent": reference,
+        "incumbent_comparable": comparable,
+        "incumbent_score": incumbent_score,
+        "score_delta_vs_incumbent": improvement,
         "candidates": candidates,
     }
 
@@ -183,12 +241,17 @@ def summarize(rounds, plan, seeds):
     incomplete = [seed for seed in seeds if seed in by_seed and not by_seed[seed]["complete"]]
     complete = not missing and not incomplete
     return {
-        "event": "eureka_ppo_summary", "plan_sha256": plan["sha256"],
+        "event": "eureka_ppo_summary",
+        "plan_sha256": plan["sha256"],
         "reward_sha256": next(iter(reward_hashes), None),
         "configuration_sha256": next(iter(config_hashes), None),
-        "seeds": seeds, "missing_seeds": missing, "incomplete_seeds": incomplete, "complete": complete,
+        "seeds": seeds,
+        "missing_seeds": missing,
+        "incomplete_seeds": incomplete,
+        "complete": complete,
         "mean_peak_score": mean(by_seed[seed]["best"]["expectations_met"]["fraction"] for seed in seeds)
-        if complete else None,
+        if complete
+        else None,
         "runs": [by_seed[seed] for seed in seeds if seed in by_seed],
     }
 
@@ -217,9 +280,11 @@ def main():
         if args.operation == "query":
             plan = verify_plan(args.plan.resolve()) if args.plan else None
             for point in checkpoint_reports(args.run, plan, args.stage):
-                if ((args.checkpoint is None or point["checkpoint"] == args.checkpoint)
-                        and (args.seed is None or point["seed"] == args.seed)
-                        and (args.reward_sha256 is None or point["reward"]["sha256"] == args.reward_sha256)):
+                if (
+                    (args.checkpoint is None or point["checkpoint"] == args.checkpoint)
+                    and (args.seed is None or point["seed"] == args.seed)
+                    and (args.reward_sha256 is None or point["reward"]["sha256"] == args.reward_sha256)
+                ):
                     print(json.dumps(point, ensure_ascii=False, allow_nan=False))
             return 0
         plan = verify_plan(args.plan.resolve())

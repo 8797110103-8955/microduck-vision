@@ -6,10 +6,15 @@ import math
 from dataclasses import replace
 from pathlib import Path
 
-
 _WALK_OBSERVATIONS = (
-    "base_ang_vel", "projected_gravity", "joint_pos", "joint_vel", "actions",
-    "command", "head_command", "body_command",
+    "base_ang_vel",
+    "projected_gravity",
+    "joint_pos",
+    "joint_vel",
+    "actions",
+    "command",
+    "head_command",
+    "body_command",
 )
 
 
@@ -28,19 +33,24 @@ def _prepare_contract(cfg, profile, spec):
         contract["body_id"] != expected_body["id"]
         or contract["body_version"] != expected_body["version"]
         or not math.isclose(contract["control_hz"] * profile.execution["periods"]["control_s"], 1.0, abs_tol=1e-9)
-        or contract["obs_len"] != 61 or contract["action_len"] != 14
+        or contract["obs_len"] != 61
+        or contract["action_len"] != 14
         or contract["recurrent"] is True
         or contract["command_encoding"] not in (None, "constant")
-        or contract["head_lowpass"] is not None or contract["legs_lowpass"] is not None
+        or contract["head_lowpass"] is not None
+        or contract["legs_lowpass"] is not None
         or contract["joint_velocity_delay_ticks"] not in (0, 1)
     ):
-        raise ValueError("evaluation requires a matching feed-forward walk policy, period and unfiltered action contract")
+        raise ValueError(
+            "evaluation requires a matching feed-forward walk policy, period and unfiltered action contract"
+        )
     if profile.task["robot_xml"] != "robot_walk.xml":
         raise ValueError("teacher evaluation requires the canonical walk robot and joint axes")
     layout = profile.task["policy_layout"]
     if (
         tuple(term["name"] for term in layout["observations"]) != _WALK_OBSERVATIONS
-        or not layout["concatenate_observations"] or layout["observation_history_length"] not in (0, None)
+        or not layout["concatenate_observations"]
+        or layout["observation_history_length"] not in (0, None)
     ):
         raise ValueError("teacher observation order or history differs from the chosen task")
     observations = cfg.env.observations["actor"].terms
@@ -48,7 +58,11 @@ def _prepare_contract(cfg, profile, spec):
         config = term["configuration"]
         if config["history_length"] or config["scale"] is not None or config["clip"] is not None:
             raise ValueError(f"unsupported teacher observation processing for {term['name']}")
-    for name, function in {"joint_pos": "joint_pos_rel", "joint_vel": "joint_vel_rel", "actions": "last_action"}.items():
+    for name, function in {
+        "joint_pos": "joint_pos_rel",
+        "joint_vel": "joint_vel_rel",
+        "actions": "last_action",
+    }.items():
         if observations[name].func.__name__ != function:
             raise ValueError(f"unsupported teacher observation source {name}")
     for name, command in {"command": "twist", "head_command": "head_pose", "body_command": "body_pose"}.items():
@@ -69,14 +83,24 @@ def _prepare_contract(cfg, profile, spec):
     home = dict(zip(joints, spec["home_pose_rad"], strict=True))
     asset = observations["joint_pos"].params["asset_cfg"]
     preferences = observations["joint_vel"].params["asset_cfg"]
-    if any(source.name != "robot" or list(source.joint_names) != ["^(?!passive_).*"] for source in (asset, preferences)):
+    if any(
+        source.name != "robot" or list(source.joint_names) != ["^(?!passive_).*"] for source in (asset, preferences)
+    ):
         raise ValueError("teacher sensing needs the canonical driven robot joints")
-    observations["joint_pos"] = replace(observations["joint_pos"], func=_recorded_joint_position, params={
-        "asset_cfg": asset, "home_rad": torch.tensor([home[joint] for joint in driven], dtype=torch.float32),
-    })
+    observations["joint_pos"] = replace(
+        observations["joint_pos"],
+        func=_recorded_joint_position,
+        params={
+            "asset_cfg": asset,
+            "home_rad": torch.tensor([home[joint] for joint in driven], dtype=torch.float32),
+        },
+    )
     cfg.env.actions["joint_pos"] = replace(
-        cfg.env.actions["joint_pos"], scale=contract["action_scale"] or 1.0,
-        offset={joint: home[joint] for joint in driven}, use_default_offset=False, clip=None,
+        cfg.env.actions["joint_pos"],
+        scale=contract["action_scale"] or 1.0,
+        offset={joint: home[joint] for joint in driven},
+        use_default_offset=False,
+        clip=None,
     )
 
 
@@ -94,7 +118,12 @@ def _policy_rollout(cfg, profile, spec, steps, seed):
     session_options.intra_op_num_threads = 1
     session = ort.InferenceSession(model, sess_options=session_options, providers=["CPUExecutionProvider"])
     for actual, declared in ((session.get_inputs(), spec["input"]), (session.get_outputs(), spec["output"])):
-        if len(actual) != 1 or actual[0].name != declared["name"] or actual[0].shape != declared["dimensions"] or actual[0].type != "tensor(float)":
+        if (
+            len(actual) != 1
+            or actual[0].name != declared["name"]
+            or actual[0].shape != declared["dimensions"]
+            or actual[0].type != "tensor(float)"
+        ):
             raise ValueError("teacher ONNX graph differs from the declared tensor contract")
     cfg.env.seed = seed
     env = ManagerBasedRlEnv(cfg=cfg.env, device="cpu", render_mode=None)
@@ -103,11 +132,14 @@ def _policy_rollout(cfg, profile, spec, steps, seed):
         reward_sum = 0.0
         completed_episodes = 0
         for step in range(steps):
-            actor = observations["actor"].detach().cpu().numpy()
+            actor_observations = observations["actor"]
+            if not isinstance(actor_observations, torch.Tensor):
+                raise TypeError("evaluation generated invalid teacher observations")
+            actor = actor_observations.detach().cpu().numpy()
             if actor.shape != (1, 61) or actor.dtype != np.float32 or not np.isfinite(actor).all():
                 raise ValueError("evaluation generated invalid teacher observations")
             (action,) = session.run([spec["output"]["name"]], {spec["input"]["name"]: actor})
-            if action.shape != (1, 14) or not np.isfinite(action).all():
+            if not isinstance(action, np.ndarray) or action.shape != (1, 14) or not np.isfinite(action).all():
                 raise ValueError("teacher produced invalid evaluation actions")
             observations, reward, terminated, truncated, _ = env.step(torch.from_numpy(action))
             reward_value = float(reward[0])
@@ -116,7 +148,9 @@ def _policy_rollout(cfg, profile, spec, steps, seed):
             reward_sum += reward_value
             completed_episodes += int((terminated | truncated)[0])
             if (step + 1) % 25 == 0 or step + 1 == steps:
-                print(json.dumps({"step": step + 1, "total_steps": steps, "reward": reward_sum / (step + 1)}), flush=True)
+                print(
+                    json.dumps({"step": step + 1, "total_steps": steps, "reward": reward_sum / (step + 1)}), flush=True
+                )
         return {
             "completed_steps": steps,
             "completed_episodes": completed_episodes,

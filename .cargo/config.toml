@@ -2,15 +2,6 @@
 target-dir = "target/generate"
 
 [alias]
-build-desktop-release = [
-  "build",
-  "--manifest-path",
-  "apps/desktop/src-tauri/Cargo.toml",
-  "--release",
-  "--bins",
-  "--features",
-  "desktop-distribution",
-]
 stage-desktop-release = [
   "run",
   "--manifest-path",

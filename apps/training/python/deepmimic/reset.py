@@ -10,9 +10,11 @@ from mjlab.envs.mdp.actions import JointPositionAction, JointPositionActionCfg
 from mjlab.managers import EventTermCfg
 from mjlab.managers.recorder_manager import RecorderTerm, RecorderTermCfg
 
+from training.runtime import observation_slice
+
 from .motion import rotate_heading, yaw
 from .rewards import align_world, squared_errors
-from training.runtime import observation_slice
+from .state import reference_state
 
 
 def history_indices(frames, max_lag, decimation):
@@ -28,14 +30,20 @@ def validate_history(motion, max_lag, decimation, recipe):
         raise ValueError("Invalid reference reset probability or warmup length")
     if warmup < math.ceil(max_lag / decimation):
         raise ValueError("Reference warmup must cover the full actuator delay")
-    if (not motion.manifest["quality"]["applied_targets_available"]
-            or "teacher_applied_targets" not in motion.arrays or "teacher_action" not in motion.arrays):
-        raise ValueError(f"DeepMimic reset requires teacher_action and teacher_applied_targets in {motion.manifest['bundle_id']}")
+    if (
+        not motion.manifest["quality"]["applied_targets_available"]
+        or "teacher_applied_targets" not in motion.arrays
+        or "teacher_action" not in motion.arrays
+    ):
+        raise ValueError(
+            f"DeepMimic reset requires teacher_action and teacher_applied_targets in {motion.manifest['bundle_id']}"
+        )
     history_frames = max(2, math.ceil(max_lag / decimation))
     if len(motion.time) < history_frames + warmup + 2:
-        raise ValueError(f"DeepMimic bundle {motion.manifest['bundle_id']} is too short for {history_frames} history frames and {warmup} warmup steps")
+        raise ValueError(
+            f"DeepMimic bundle {motion.manifest['bundle_id']} is too short for {history_frames} history frames and {warmup} warmup steps"
+        )
     return history_frames
-
 
 
 def sample_reset_frames(count, total_frames, history_frames, settings, generator, device):
@@ -59,8 +67,8 @@ class ResetController:
         self.max_lag = self.actuator.cfg.delay_max_lag
         self.history_frames = validate_history(self.motion, self.max_lag, self.env.cfg.decimation, self.recipe)
         n, device = self.env.num_envs, self.env.device
-        # Reset sampling must not change random actor/critic initialization when
-        # comparing RSI against an ordinary-reset baseline at the same seed.
+        # Reference reset sampling uses its own random generator so it does not
+        # affect actor and critic initialization.
         self.sampler_seed = int(self.env.cfg.seed or 0) + self.recipe["reset"]["sampler_seed_offset"]
         self.generator = torch.Generator(device=device).manual_seed(self.sampler_seed)
         self.remaining = torch.zeros(n, dtype=torch.long, device=device)
@@ -95,8 +103,9 @@ class ResetController:
         if count == 0:
             return
         settings = self.recipe["reset"]
-        selected, starts = sample_reset_frames(count, len(self.motion.time), self.history_frames,
-            settings, self.generator, self.env.device)
+        selected, starts = sample_reset_frames(
+            count, len(self.motion.time), self.history_frames, settings, self.generator, self.env.device
+        )
         self.reference[ids] = selected
         self.frames[ids] = 0
         self.remaining[ids] = settings["warmup_steps"]
@@ -117,7 +126,10 @@ class ResetController:
             translation = self.env.scene.env_origins[reference_ids].clone()
             translation[:, :2] += desired[:, :2] - rotate_heading(sample["root_pos"], heading)[:, :2]
             aligned = align_world(sample, heading, translation)
-            position, velocity = self.robot.data.joint_pos[reference_ids].clone(), self.robot.data.joint_vel[reference_ids].clone()
+            position, velocity = (
+                self.robot.data.joint_pos[reference_ids].clone(),
+                self.robot.data.joint_vel[reference_ids].clone(),
+            )
             if self.state.passive_ids:
                 for key, indices in (("motor", self.state.motor_ids), ("passive", self.state.passive_ids)):
                     position[:, indices], velocity[:, indices] = sample[f"{key}_qpos"], sample[f"{key}_qvel"]
@@ -127,16 +139,30 @@ class ResetController:
                 output, speed = sample["output_qpos"], sample["output_qvel"]
                 lo, hi = limits.unbind(-1)
                 position[:, indices] = output.clamp(lo, hi)
-                velocity[:, indices] = speed.masked_fill(((output <= lo) & (speed < 0)) | ((output >= hi) & (speed > 0)), 0.0)
+                velocity[:, indices] = speed.masked_fill(
+                    ((output <= lo) & (speed < 0)) | ((output >= hi) & (speed > 0)), 0.0
+                )
             self.robot.write_joint_state_to_sim(position, velocity, env_ids=reference_ids)
-            self.robot.write_root_state_to_sim(torch.cat((aligned["root_pos"], aligned["root_quat_wxyz"],
-                aligned["root_lin_vel_world"], aligned["root_ang_vel_world"]), dim=-1), env_ids=reference_ids)
+            self.robot.write_root_state_to_sim(
+                torch.cat(
+                    (
+                        aligned["root_pos"],
+                        aligned["root_quat_wxyz"],
+                        aligned["root_lin_vel_world"],
+                        aligned["root_ang_vel_world"],
+                    ),
+                    dim=-1,
+                ),
+                env_ids=reference_ids,
+            )
             self.state.clock.reset(reference_ids, self.motion.time[start])
             self.state.heading[reference_ids] = heading
             previous = start[:, None] - torch.arange(3, device=self.env.device)[None, :]
             self.action_history[reference_ids] = self.action_at(reference_ids, previous)
             prior = history_indices(start, self.max_lag, self.env.cfg.decimation)
-            self.applied_history[reference_ids] = self.motion.arrays["teacher_applied_targets"][prior][:, :, self.history_order]
+            self.applied_history[reference_ids] = self.motion.arrays["teacher_applied_targets"][prior][
+                :, :, self.history_order
+            ]
         self.reset_counts["reference"] += int(selected.sum())
         self.reset_counts["ordinary"] += count - int(selected.sum())
         self.serial += 1
@@ -155,20 +181,33 @@ class ResetController:
                 raise ValueError("DeepMimic reset expects unscaled, undelayed last-action observations")
             columns = observation_slice(self.env.observation_manager, group, "actions")
             self.env.obs_buf[group][ids, columns] = manager.action[ids]
-        errors = squared_errors(self.state.student(ids), self.motion.sample(self.state.clock.times[ids]), self.state.heading[ids])
+        errors = squared_errors(
+            self.state.student(ids), self.motion.sample(self.state.clock.times[ids]), self.state.heading[ids]
+        )
         examples = ids[:4]
-        stream.write(json.dumps({
-            "event": "reset", "serial": self.serial, "step": self.env.common_step_counter,
-            "sampler_seed": self.sampler_seed,
-            "env_ids": ids.tolist(), "reference": self.reference[ids].tolist(),
-            "source_frames": self.frames[ids].tolist(), "warmup_steps": self.recipe["reset"]["warmup_steps"],
-            "actuator_delay_physics_steps": [self.actuator.cfg.delay_min_lag, self.max_lag],
-            "history_frames": self.history_frames, "example_env_ids": examples.tolist(),
-            "example_previous_actions": self.action_history[examples].tolist(),
-            "example_applied_targets": self.applied_history[examples].tolist(),
-            "residual_squared_error_max": {name: float(value.max()) for name, value in errors.items()},
-            "reset_counts": self.reset_counts,
-        }, allow_nan=False) + "\n")
+        stream.write(
+            json.dumps(
+                {
+                    "event": "reset",
+                    "serial": self.serial,
+                    "step": self.env.common_step_counter,
+                    "sampler_seed": self.sampler_seed,
+                    "env_ids": ids.tolist(),
+                    "reference": self.reference[ids].tolist(),
+                    "source_frames": self.frames[ids].tolist(),
+                    "warmup_steps": self.recipe["reset"]["warmup_steps"],
+                    "actuator_delay_physics_steps": [self.actuator.cfg.delay_min_lag, self.max_lag],
+                    "history_frames": self.history_frames,
+                    "example_env_ids": examples.tolist(),
+                    "example_previous_actions": self.action_history[examples].tolist(),
+                    "example_applied_targets": self.applied_history[examples].tolist(),
+                    "residual_squared_error_max": {name: float(value.max()) for name, value in errors.items()},
+                    "reset_counts": self.reset_counts,
+                },
+                allow_nan=False,
+            )
+            + "\n"
+        )
         stream.flush()
 
     def begin_control(self, actions):
@@ -185,7 +224,9 @@ class ResetController:
             if len(reference_ids):
                 frames = self.frames[reference_ids]
                 actual[reference_ids] = self.action_at(reference_ids, frames)
-                self.warmup_targets[reference_ids] = self.motion.arrays["teacher_applied_targets"][frames][:, self.action_order]
+                self.warmup_targets[reference_ids] = self.motion.arrays["teacher_applied_targets"][frames][
+                    :, self.action_order
+                ]
         return actual, ids
 
     def finish_control(self, stream):
@@ -201,19 +242,30 @@ class ResetController:
             ids = mask.nonzero(as_tuple=False).squeeze(-1)
             if len(ids):
                 velocity = observation_slice(self.env.observation_manager, "actor", "joint_vel")
-                stream.write(json.dumps({
-                    "event": label, "step": self.env.common_step_counter, "env_ids": ids.tolist(),
-                    "reference": self.last_reference[ids].tolist(), "reference_time_s": self.state.last_times[ids].tolist(),
-                    "squared_error": {name: value[ids].tolist() for name, value in self.state.last_errors.items()},
-                    "observed_delayed_velocity": self.env.obs_buf["actor"][ids, velocity].tolist(),
-                    "valid_counts": self.valid_counts,
-                }, allow_nan=False) + "\n")
+                stream.write(
+                    json.dumps(
+                        {
+                            "event": label,
+                            "step": self.env.common_step_counter,
+                            "env_ids": ids.tolist(),
+                            "reference": self.last_reference[ids].tolist(),
+                            "reference_time_s": self.state.last_times[ids].tolist(),
+                            "squared_error": {
+                                name: value[ids].tolist() for name, value in self.state.last_errors.items()
+                            },
+                            "observed_delayed_velocity": self.env.obs_buf["actor"][ids, velocity].tolist(),
+                            "valid_counts": self.valid_counts,
+                        },
+                        allow_nan=False,
+                    )
+                    + "\n"
+                )
         self.awaiting_first[self.first_in_step & ~reset] = False
         stream.flush()
 
 
 def reference_reset(env, env_ids):
-    env._deepmimic_reference.reset_controller.reset(env_ids)
+    reference_state(env).reset_controller.reset(env_ids)
 
 
 class ReferencePositionAction(JointPositionAction):
@@ -222,7 +274,7 @@ class ReferencePositionAction(JointPositionAction):
         self.warm_ids = torch.empty(0, dtype=torch.long, device=self.device)
 
     def process_actions(self, actions):
-        controller = self._env._deepmimic_reference.reset_controller
+        controller = reference_state(self._env).reset_controller
         actual, self.warm_ids = controller.begin_control(actions)
         super().process_actions(actual)
         self._env.action_manager.action[:] = actual
@@ -233,9 +285,10 @@ class ReferencePositionAction(JointPositionAction):
         if state is not None:
             state.reset_controller.actuator.physics_pending = True
         if len(self.warm_ids):
-            controller = self._env._deepmimic_reference.reset_controller
-            self._entity.set_joint_position_target(controller.warmup_targets[self.warm_ids],
-                joint_ids=self.target_ids, env_ids=self.warm_ids[:, None])
+            controller = reference_state(self._env).reset_controller
+            self._entity.set_joint_position_target(
+                controller.warmup_targets[self.warm_ids], joint_ids=self.target_ids, env_ids=self.warm_ids[:, None]
+            )
 
     def reset(self, env_ids=None):
         super().reset(env_ids)
@@ -253,14 +306,15 @@ class ReferencePositionActionCfg(JointPositionActionCfg):
 class ReferenceResetRecorder(RecorderTerm):
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
-        self.stream = Path(cfg.params["path"]).open("a", encoding="utf-8")
+        # The recorder manager calls close() when the environment closes.
+        self.stream = Path(cfg.params["path"]).open("a", encoding="utf-8")  # noqa: SIM115
 
     def record_post_reset(self, env_ids):
         if len(env_ids):
-            self._env._deepmimic_reference.reset_controller.after_reset(env_ids, self.stream)
+            reference_state(self._env).reset_controller.after_reset(env_ids, self.stream)
 
     def record_post_step(self):
-        self._env._deepmimic_reference.reset_controller.finish_control(self.stream)
+        reference_state(self._env).reset_controller.finish_control(self.stream)
 
     def close(self):
         self.stream.close()
@@ -277,19 +331,30 @@ def install_reset(cfg, motion, run_dir, recipe, *, remap_actions=False):
     actuator = history_actuator(original)
     cfg.env.scene.entities["robot"] = replace(robot, articulation=replace(robot.articulation, actuators=(actuator,)))
     action = cfg.env.actions["joint_pos"]
-    cfg.env.actions["joint_pos"] = ReferencePositionActionCfg(**{field.name: getattr(action, field.name) for field in fields(action) if field.init})
+    cfg.env.actions["joint_pos"] = ReferencePositionActionCfg(
+        **{field.name: getattr(action, field.name) for field in fields(action) if field.init}
+    )
     cfg.env.events["initialize_reference"].params["reset_enabled"] = True
     cfg.env.events["reset_reference_clock"] = EventTermCfg(func=reference_reset, mode="reset")
     cfg.env.recorders = {
-        "reference_reset": RecorderTermCfg(func=ReferenceResetRecorder,
-            params={"path": str(Path(run_dir).resolve() / "reference-reset.jsonl")}),
+        "reference_reset": RecorderTermCfg(
+            func=ReferenceResetRecorder, params={"path": str(Path(run_dir).resolve() / "reference-reset.jsonl")}
+        ),
         **cfg.env.recorders,
     }
-    (Path(run_dir) / "reference-reset-configuration.json").write_text(json.dumps({
-        "recipe": recipe["reset"], "minimum_history_frames": history_frames,
-        "actuator_delay_physics_steps": [original.delay_min_lag, original.delay_max_lag],
-        "source_bundle_id": motion.manifest["bundle_id"],
-        "source_manifest_sha256": motion.manifest_sha256,
-        "teacher_actions_projected": remap_actions,
-        "sampler_seed_rule": "environment_seed + sampler_seed_offset",
-    }, indent=2, allow_nan=False), encoding="utf-8")
+    (Path(run_dir) / "reference-reset-configuration.json").write_text(
+        json.dumps(
+            {
+                "recipe": recipe["reset"],
+                "minimum_history_frames": history_frames,
+                "actuator_delay_physics_steps": [original.delay_min_lag, original.delay_max_lag],
+                "source_bundle_id": motion.manifest["bundle_id"],
+                "source_manifest_sha256": motion.manifest_sha256,
+                "teacher_actions_projected": remap_actions,
+                "sampler_seed_rule": "environment_seed + sampler_seed_offset",
+            },
+            indent=2,
+            allow_nan=False,
+        ),
+        encoding="utf-8",
+    )

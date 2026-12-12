@@ -26,8 +26,9 @@ def training_clock_audit(path, period):
                 continue
             phase = (int(row["inputs"][step_column]) - 1) % period
             angle = math.tau * phase / period
-            error = max(abs(a - b) for a, b in zip(row["observation"][55:57],
-                                                    (math.sin(angle), math.cos(angle)), strict=True))
+            error = max(
+                abs(a - b) for a, b in zip(row["observation"][55:57], (math.sin(angle), math.cos(angle)), strict=True)
+            )
             checked_steps += 1
             phases.add(phase)
             max_error = max(max_error, error)
@@ -46,6 +47,13 @@ def review(report_path, model_path):
     session = ort.InferenceSession(source, options, providers=["CPUExecutionProvider"])
     period = int(session.get_modelmeta().custom_metadata_map["microduck_gait_clock_steps"])
     input_name = session.get_inputs()[0].name
+
+    def infer(observation):
+        output = session.run(None, {input_name: observation})[0]
+        if not isinstance(output, np.ndarray):
+            raise TypeError("policy must return a dense action tensor")
+        return output[0]
+
     metrics = {}
     maximum_reproduction_error = 0.0
     for case in report["replays"]:
@@ -58,25 +66,34 @@ def review(report_path, model_path):
             for index in indices:
                 row = samples[index]
                 obs = np.asarray([row["observation"]], dtype=np.float32)
-                original = session.run(None, {input_name: obs})[0][0]
+                original = infer(obs)
                 maximum_reproduction_error = max(
-                    maximum_reproduction_error, float(np.max(np.abs(original - row["action"]))))
+                    maximum_reproduction_error, float(np.max(np.abs(original - row["action"])))
+                )
                 # Keep the physical observation fixed and move the clock by half a cycle.
                 obs[0, 55:57] *= -1
-                shifted = session.run(None, {input_name: obs})[0][0]
+                shifted = infer(obs)
                 values.append(float(np.sqrt(np.mean((original - shifted) ** 2))))
     if maximum_reproduction_error > 1e-4:
         raise ValueError(f"native action reproduction error {maximum_reproduction_error:g}")
     summary = {
         group: {
-            window: {"samples": len(values), "median_rms": float(np.median(values)),
-                     "p90_rms": float(np.quantile(values, 0.90))}
+            window: {
+                "samples": len(values),
+                "median_rms": float(np.median(values)),
+                "p90_rms": float(np.quantile(values, 0.90)),
+            }
             for window, values in windows.items()
-        } for group, windows in metrics.items()
+        }
+        for group, windows in metrics.items()
     }
-    return {"checkpoint": report["checkpoint"], "period_steps": period, "policy_sha256": report["policy_sha256"],
-            "maximum_action_reproduction_error": maximum_reproduction_error,
-            "half_cycle_action_delta": summary}
+    return {
+        "checkpoint": report["checkpoint"],
+        "period_steps": period,
+        "policy_sha256": report["policy_sha256"],
+        "maximum_action_reproduction_error": maximum_reproduction_error,
+        "half_cycle_action_delta": summary,
+    }
 
 
 def main():

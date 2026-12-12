@@ -1,9 +1,9 @@
 import hashlib
 import json
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-import unittest
 from unittest.mock import Mock
 
 from eureka.source import prepare_source
@@ -12,8 +12,11 @@ from eureka.standup import project_start
 
 class EurekaSourceTests(unittest.TestCase):
     def test_projects_backlash_state_into_a_single_hinge_and_checks_target_limits(self):
-        raw = {"jointPositions": [0.55, 0.1], "jointVelocities": [0.3, 0.2],
-               "backlash": {"positions": [0.01, -0.02], "velocities": [0.1, 0.2]}}
+        raw = {
+            "jointPositions": [0.55, 0.1],
+            "jointVelocities": [0.3, 0.2],
+            "backlash": {"positions": [0.01, -0.02], "velocities": [0.1, 0.2]},
+        }
         projected = project_start(raw, ["hip", "knee"], backlash=False, limits={"hip": (-0.5, 0.5)})
         self.assertNotIn("backlash", projected)
         self.assertEqual(projected["jointPositions"], [0.5, 0.08])
@@ -26,22 +29,38 @@ class EurekaSourceTests(unittest.TestCase):
             run = root / "round"
             task = {"joint_order": ["joint"], "requires_backlash": True}
             initial = {
-                "rootPose": [0, 0, 0.1, 1, 0, 0, 0], "rootVelocity": [0] * 6,
-                "jointPositions": [0], "jointVelocities": [0],
+                "rootPose": [0, 0, 0.1, 1, 0, 0, 0],
+                "rootVelocity": [0] * 6,
+                "jointPositions": [0],
+                "jointVelocities": [0],
                 "backlash": {"positions": [0], "velocities": [0]},
             }
             recording = {"recording_id": "archive", "segment": 1, "mcap_sha256": "a" * 64}
-            project = Mock(return_value={
-                "recordingId": "archive", "segment": 1, "mcapSha256": "a" * 64, "tick": 10,
-                "initialState": initial, "taskDescription": task, "sourceModelKind": "xl330",
-            })
-            context = SimpleNamespace(resolve=lambda path: root / path, project_start=project, run_dir=run,
-                                      task=task, target_model="xl330")
+            project = Mock(
+                return_value={
+                    "recordingId": "archive",
+                    "segment": 1,
+                    "mcapSha256": "a" * 64,
+                    "tick": 10,
+                    "initialState": initial,
+                    "taskDescription": task,
+                    "sourceModelKind": "xl330",
+                }
+            )
+            context = SimpleNamespace(
+                resolve=lambda path: root / path, project_start=project, run_dir=run, task=task, target_model="xl330"
+            )
             source = root / "eureka.py"
             data = {
-                "training_groups": [{"id": "low", "weight": 1, "starts": [
-                    {**recording, "id": "train", "tick": 10},
-                ]}],
+                "training_groups": [
+                    {
+                        "id": "low",
+                        "weight": 1,
+                        "starts": [
+                            {**recording, "id": "train", "tick": 10},
+                        ],
+                    }
+                ],
                 "preview_starts": [
                     {**recording, "id": "frozen", "tick": 20, "label": "Frozen", "initial_state": initial},
                 ],

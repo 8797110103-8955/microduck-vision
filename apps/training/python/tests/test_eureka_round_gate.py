@@ -1,15 +1,23 @@
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
 from eureka.validation.round_gate import (
-    freeze, load_for_attempt, ratio, save, summarize, verify_attempt_cases,
+    freeze,
+    load_for_attempt,
+    ratio,
+    save,
+    summarize,
+    verify_attempt_cases,
 )
 from eureka.validation.standup_review import POSES, read
 
-
-CRITERIA = {"minimum_pass_fraction": 0.9, "forward_m_s": 0.25, "ramp_steps": 1,
-            "groups": {"low-b": {"max_abs_final_heading_deg": 90, "max_last_nonfoot_contact_step": 41}}}
+CRITERIA = {
+    "minimum_pass_fraction": 0.9,
+    "forward_m_s": 0.25,
+    "ramp_steps": 1,
+    "groups": {"low-b": {"max_abs_final_heading_deg": 90, "max_last_nonfoot_contact_step": 41}},
+}
 
 
 def fixtures(root):
@@ -26,10 +34,23 @@ def fixtures(root):
 
 
 def replay_rows(plan):
-    return [{**source, "group": group, "start_id": case, "pass": True, "failed_checks": [],
-             "command_m_s": 0.25, "ramp_steps": 1, "final_heading_change_deg": -45.0,
-             "last_nonfoot_contact_step": 35, "mean_forward_m_s": 0.14, "support_switches": 8}
-            for group, cases in plan["cases"].items() for case, source in cases.items()]
+    return [
+        {
+            **source,
+            "group": group,
+            "start_id": case,
+            "pass": True,
+            "failed_checks": [],
+            "command_m_s": 0.25,
+            "ramp_steps": 1,
+            "final_heading_change_deg": -45.0,
+            "last_nonfoot_contact_step": 35,
+            "mean_forward_m_s": 0.14,
+            "support_switches": 8,
+        }
+        for group, cases in plan["cases"].items()
+        for case, source in cases.items()
+    ]
 
 
 class EurekaRoundGateTests(unittest.TestCase):
@@ -70,9 +91,16 @@ class EurekaRoundGateTests(unittest.TestCase):
             save(path.parent / "attempts/run-b.json", {**success, "round": 4, "plan_sha256": plan["sha256"]})
             with self.assertRaisesRegex(ValueError, "registered passing acceptance"):
                 freeze(ledger, 5, CRITERIA, cases, root)
-            save(path.parent / "attempts/run-c-acceptance.json", {
-                **success, "round": 4, "plan_sha256": plan["sha256"], "stage": "acceptance", "status": "complete",
-            })
+            save(
+                path.parent / "attempts/run-c-acceptance.json",
+                {
+                    **success,
+                    "round": 4,
+                    "plan_sha256": plan["sha256"],
+                    "stage": "acceptance",
+                    "status": "complete",
+                },
+            )
             self.assertTrue(freeze(ledger, 5, CRITERIA, cases, root).is_file())
 
     def test_missing_cases_count_in_denominator_and_overall_cannot_hide_group_failure(self):

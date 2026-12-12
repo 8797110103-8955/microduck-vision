@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 from statistics import median
+from typing import NotRequired, TypedDict
 
 import numpy as np
 import onnx
@@ -12,7 +13,6 @@ import onnx
 from eureka.standup_program import BODY_ACTION_REGIONS
 from eureka.validation.standup_review import read
 from training.preview_log import read_scored_preview
-
 
 WINDOWS = {"launch_0_to_1_1_s": slice(0, 55), "walk_final_2_s": slice(150, 250)}
 REGIONAL_TERMS = tuple(f"{region}_action_control" for region in BODY_ACTION_REGIONS)
@@ -61,8 +61,14 @@ def compare_replays(before_path, before_model, after_path, after_model):
         old = previous.pop(row["start_id"])
         if any(row[key] != old[key] for key in ("group", "mcap_sha256", "tick", "segment")):
             raise ValueError(f"different recording inputs for {row['start_id']}")
-        cases.append({"start_id": row["start_id"], "group": row["group"],
-                      "before": replay_motion(old, before_names), "after": replay_motion(row, after_names)})
+        cases.append(
+            {
+                "start_id": row["start_id"],
+                "group": row["group"],
+                "before": replay_motion(old, before_names),
+                "after": replay_motion(row, after_names),
+            }
+        )
     if previous or not cases:
         raise ValueError("paired reports have different case coverage")
     summary = {}
@@ -77,18 +83,38 @@ def compare_replays(before_path, before_model, after_path, after_model):
                     metric: {
                         "before": median(case["before"][phase][region][metric] for case in group_cases),
                         "after": median(case["after"][phase][region][metric] for case in group_cases),
-                    } for metric in metrics
+                    }
+                    for metric in metrics
                 }
             phases[phase] = regions
         summary[group] = {"cases": len(group_cases), "motion": phases}
-    return {"before_checkpoint": before["checkpoint"], "after_checkpoint": after["checkpoint"],
-            "groups": summary, "cases": cases}
+    return {
+        "before_checkpoint": before["checkpoint"],
+        "after_checkpoint": after["checkpoint"],
+        "groups": summary,
+        "cases": cases,
+    }
+
+
+class RegionalTermStats(TypedDict):
+    triggered_steps: int
+    absolute_contribution: float
+    absolute_share: NotRequired[float | None]
+
+
+class RegionalPhaseStats(TypedDict):
+    steps: int
+    total_absolute_contribution: float
+    terms: dict[str, RegionalTermStats]
 
 
 def regional_reward_trace(path):
-    phase_stats = {
-        phase: {"steps": 0, "total_absolute_contribution": 0.0,
-                "terms": {term: {"triggered_steps": 0, "absolute_contribution": 0.0} for term in REGIONAL_TERMS}}
+    phase_stats: dict[str, RegionalPhaseStats] = {
+        phase: {
+            "steps": 0,
+            "total_absolute_contribution": 0.0,
+            "terms": {term: {"triggered_steps": 0, "absolute_contribution": 0.0} for term in REGIONAL_TERMS},
+        }
         for phase in ("rise", "walk", "before_support_at_standing_height")
     }
     with path.open(encoding="utf-8") as stream:

@@ -6,8 +6,13 @@ from eureka.validation.startup_review import walking_metrics
 
 def trajectory():
     return [
-        {"step": step, "trunkPosition": [-0.002 * step, 0, 0.115], "yaw": math.pi, "tiltDeg": 3,
-         "contactFlags": [step // 10 % 2 == 0, step // 10 % 2 == 1, False]}
+        {
+            "step": step,
+            "trunkPosition": [-0.002 * step, 0, 0.115],
+            "yaw": math.pi,
+            "tiltDeg": 3,
+            "contactFlags": [step // 10 % 2 == 0, step // 10 % 2 == 1, False],
+        }
         for step in range(101)
     ]
 

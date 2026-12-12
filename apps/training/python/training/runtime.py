@@ -8,7 +8,6 @@ from enum import Enum
 from functools import partial
 from pathlib import Path
 
-
 DEFAULT_NUM_ENVS = 6912
 
 
@@ -40,16 +39,20 @@ def describe_value(value):
     if isinstance(value, slice):
         return {"slice": [value.start, value.stop, value.step]}
     if isinstance(value, partial):
-        return {"function": _name(value.func), "args": describe_value(value.args),
-                "kwargs": describe_value(value.keywords)}
+        return {
+            "function": _name(value.func),
+            "args": describe_value(value.args),
+            "kwargs": describe_value(value.keywords),
+        }
     if isinstance(value, Path):
         return value.as_posix()
     if callable(value):
         return _name(value)
     if is_dataclass(value):
-        return {"type": _name(type(value)), **{
-            field.name: describe_value(getattr(value, field.name)) for field in fields(value)
-        }}
+        return {
+            "type": _name(type(value)),
+            **{field.name: describe_value(getattr(value, field.name)) for field in fields(value)},
+        }
     if type(value).__module__.startswith("numpy"):
         return describe_value(value.tolist())
     raise ValueError(f"unsupported task description field {_name(type(value))}")
@@ -85,7 +88,7 @@ def describe_task(task_id, env_cfg, joint_order, *, source_spec_factory=None):
         raise ValueError(f"task {task_id} does not define one MicroDuck actuator group")
     actuator = robot.articulation.actuators[0]
     if not isinstance(actuator, FrictionDRBamActuatorCfg):
-        raise ValueError(f"task {task_id} does not use a MicroDuck BAM actuator")
+        raise ValueError(f"task {task_id} does not use a MicroDuck BAM actuator")  # noqa: TRY004 - invalid task configuration
     spec = robot.spec_fn()
     names = tuple(joint.name for joint in get_non_free_joints(spec))
     _, driven = resolve_matching_names(actuator.target_names_expr, names)
@@ -107,8 +110,7 @@ def describe_task(task_id, env_cfg, joint_order, *, source_spec_factory=None):
         actions.append({"name": name, "joints": list(joints), "configuration": describe_value(term)})
     actor = env_cfg.observations["actor"]
     observations = [
-        {"name": name, "configuration": describe_value(term)}
-        for name, term in actor.terms.items() if term is not None
+        {"name": name, "configuration": describe_value(term)} for name, term in actor.terms.items() if term is not None
     ]
     physics_s = env_cfg.sim.mujoco.timestep
     terrain = env_cfg.scene.terrain
@@ -145,13 +147,23 @@ def describe_task(task_id, env_cfg, joint_order, *, source_spec_factory=None):
     }
 
 
-def task_config(task_id, trailing, *, num_envs=None, terrain=None, seed=None, iterations=None,
-                default_num_envs=DEFAULT_NUM_ENVS, environment=None):
+def task_config(
+    task_id,
+    trailing,
+    *,
+    num_envs=None,
+    terrain=None,
+    seed=None,
+    iterations=None,
+    default_num_envs=DEFAULT_NUM_ENVS,
+    environment=None,
+):
     import mjlab
-    from training.tasks import register_application_tasks
-    from training.parameters import COUNT_MAX, SEED_MAX
     import tyro
     from mjlab.scripts.train import TrainConfig
+
+    from training.parameters import COUNT_MAX, SEED_MAX
+    from training.tasks import register_application_tasks
 
     register_application_tasks(task_id)
     cfg = TrainConfig.from_task(task_id)
@@ -182,25 +194,23 @@ def task_config(task_id, trailing, *, num_envs=None, terrain=None, seed=None, it
 def install_profile(task_id, cfg, profile, run_dir, *, domain_randomization, source_spec_factory=None):
     from training.body import configure_robot
 
-    description = describe_task(task_id, cfg.env, profile.execution["joint_order"],
-                                source_spec_factory=source_spec_factory)
+    description = describe_task(
+        task_id, cfg.env, profile.execution["joint_order"], source_spec_factory=source_spec_factory
+    )
     if description != profile.task:
         raise ValueError("task description or source changed after resolving its body")
     configure_robot(cfg.env, profile, run_dir, domain_randomization=domain_randomization)
     if not domain_randomization:
         removed = {
-            name for name in cfg.env.events
-            if name.startswith("randomize_") or name in {"encoder_bias", "push_robot"}
+            name for name in cfg.env.events if name.startswith("randomize_") or name in {"encoder_bias", "push_robot"}
         }
-        cfg.env.events = {
-            name: event for name, event in cfg.env.events.items() if name not in removed
-        }
+        cfg.env.events = {name: event for name, event in cfg.env.events.items() if name not in removed}
         cfg.env.curriculum = {
-            name: term for name, term in cfg.env.curriculum.items()
+            name: term
+            for name, term in cfg.env.curriculum.items()
             if term is None or term.params.get("event_name") not in removed
         }
         cfg.env.observations["actor"].enable_corruption = False
-
 
 
 def write_snapshot(path, value):

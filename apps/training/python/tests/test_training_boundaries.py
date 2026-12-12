@@ -3,12 +3,11 @@
 import ast
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-
+from pathlib import Path
 
 PYTHON = Path(__file__).resolve().parents[1]
 
@@ -16,8 +15,15 @@ PYTHON = Path(__file__).resolve().parents[1]
 class TrainingBoundaryTests(unittest.TestCase):
     def run_isolated(self, code):
         with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run([sys.executable, "-B", "-c", code], cwd=directory,
-                env={**os.environ, "PYTHONPATH": str(PYTHON)}, capture_output=True, text=True, timeout=90)
+            result = subprocess.run(
+                [sys.executable, "-B", "-c", code],
+                cwd=directory,
+                env={**os.environ, "PYTHONPATH": str(PYTHON)},
+                capture_output=True,
+                text=True,
+                timeout=90,
+                check=False,
+            )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_shared_modules_do_not_import_methods_or_cli(self):
@@ -26,8 +32,11 @@ class TrainingBoundaryTests(unittest.TestCase):
             if path.name == "tasks.py":
                 continue
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-                imports = [alias.name for alias in node.names] if isinstance(node, ast.Import) else (
-                    [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
+                imports = (
+                    [alias.name for alias in node.names]
+                    if isinstance(node, ast.Import)
+                    else ([node.module or ""] if isinstance(node, ast.ImportFrom) else [])
+                )
                 for name in imports:
                     self.assertFalse(name == "train" or name.startswith(("deepmimic", "eureka")), (path, name))
                 if path.name == "body.py" and isinstance(node, (ast.If, ast.Match)):
@@ -35,7 +44,7 @@ class TrainingBoundaryTests(unittest.TestCase):
                     self.assertNotIn("model_kind", ast.unparse(expression))
 
     def test_converter_does_not_load_mjlab_registry_or_initialize_cuda(self):
-        self.run_isolated('''
+        self.run_isolated("""
 import importlib.abc
 import sys
 attempted = []
@@ -54,10 +63,10 @@ import deepmimic.convert
 assert not attempted, attempted
 assert "mjlab_microduck.tasks" not in sys.modules
 assert not torch.cuda.is_initialized()
-''')
+""")
 
     def test_official_task_loads_without_deepmimic(self):
-        self.run_isolated('''
+        self.run_isolated("""
 import importlib.abc
 import sys
 attempted = []
@@ -72,12 +81,17 @@ cfg = task_config("Mjlab-Velocity-Flat-MicroDuck", [], num_envs=1, iterations=1)
 assert cfg.agent.algorithm.class_name != "deepmimic.masked_ppo:MaskedPPO"
 assert not attempted, attempted
 assert not any(name.startswith("deepmimic") for name in sys.modules)
-''')
+""")
 
     def test_subprocess_queries_emit_json_and_only_load_selected_method(self):
-        result = subprocess.run([sys.executable, "-B", "-m", "training.tasks"],
-                                env={**os.environ, "PYTHONPATH": str(PYTHON)},
-                                capture_output=True, text=True, timeout=90)
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "training.tasks"],
+            env={**os.environ, "PYTHONPATH": str(PYTHON)},
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         listed = json.loads(result.stdout)
         for task_id, allowed, other in (
@@ -85,17 +99,17 @@ assert not any(name.startswith("deepmimic") for name in sys.modules)
             ("Microduck-Eureka-StandUp-Flat-v1", "eureka", "deepmimic"),
         ):
             self.assertEqual(listed.count(task_id), 1)
-            self.run_isolated(f'''
+            self.run_isolated(f"""
 import sys
 from training.tasks import task_configuration
 assert task_configuration({task_id!r})["taskId"] == {task_id!r}
 assert {allowed!r} + ".task" in sys.modules
 assert {allowed!r} + ".run" not in sys.modules
 assert not any(name.startswith({other!r}) for name in sys.modules)
-''')
+""")
 
     def test_rejects_a_task_registered_by_another_provider(self):
-        self.run_isolated('''
+        self.run_isolated("""
 from training.tasks import register_application_tasks
 register_application_tasks("Mjlab-Velocity-Flat-MicroDuck")
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, register_mjlab_task
@@ -108,4 +122,4 @@ for task in ("Microduck-DeepMimic-Velstand-Flat-v1", "Microduck-Eureka-StandUp-F
         assert "already registered" in str(error)
     else:
         raise AssertionError("accepted another provider's registration")
-''')
+""")

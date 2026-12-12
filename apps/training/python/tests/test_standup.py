@@ -1,23 +1,35 @@
 import json
 import math
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-import unittest
 
 import torch
 
 from eureka.standup import read_starts, restore_start
+from eureka.standup_reward import FIXED_REWARD, TERMS, evaluate, load_recipe, progress_delta, reward_config
 from eureka.validation.standup_review import (
-    ReplayRules, audit_rewards, compare_controls, controls, load_rules, middle_recordings, middle_results,
+    ReplayRules,
+    audit_rewards,
+    compare_controls,
+    controls,
+    load_rules,
+    middle_recordings,
+    middle_results,
     physical_events,
 )
-from eureka.standup_reward import FIXED_REWARD, TERMS, evaluate, load_recipe, progress_delta, reward_config
 
 
 def start(case_id, height):
-    return {"id": case_id, "jointNames": ["knee"], "jointPositions": [0], "jointVelocities": [0],
-            "rootPose": [0, 0, height, 1, 0, 0, 0], "rootVelocity": [0] * 6}
+    return {
+        "id": case_id,
+        "jointNames": ["knee"],
+        "jointPositions": [0],
+        "jointVelocities": [0],
+        "rootPose": [0, 0, height, 1, 0, 0, 0],
+        "rootVelocity": [0] * 6,
+    }
 
 
 class StandUpTests(unittest.TestCase):
@@ -34,37 +46,42 @@ class StandUpTests(unittest.TestCase):
         feet = flags([[1, 1], [1, 1], [0, 0], [0, 0], [1, 0], [1, 1], [1, 1]])
         other = flags([0, 1, 0, 0, 0, 0, 0])
         zero = torch.zeros_like(height)
-        delta = f([0, 2/60, 2/60, -2/60, 2/60, 2/60, 0])
+        delta = f([0, 2 / 60, 2 / 60, -2 / 60, 2 / 60, 2 / 60, 0])
         raw = evaluate(FIXED_REWARD, height, tilt, feet, other, zero, zero, zero, delta, f([0] * 6 + [0.05**2]))
         terms = raw * f([0.02, 0.004, -0.0004])
         self.assertAlmostEqual(terms[0].sum().item(), 0.02)
         self.assertEqual(terms[1].sum().item(), 0)
-        torch.testing.assert_close(terms[:, 1], f([0, 0, 0, -0.004*2/60, 0.004*2/60, 0, 0]))
+        torch.testing.assert_close(terms[:, 1], f([0, 0, 0, -0.004 * 2 / 60, 0.004 * 2 / 60, 0, 0]))
         self.assertAlmostEqual(terms[6, 2].item(), -1e-6)
 
     def test_same_transition_at_any_episode_step_and_partial_reset(self):
         class Scene(dict):
             env_origins = torch.zeros(2, 3)
 
-        robot = SimpleNamespace(joint_names=["knee"], write_root_state_to_sim=lambda *_a, **_k: None,
-                                write_joint_state_to_sim=lambda *_a, **_k: None)
+        robot = SimpleNamespace(
+            joint_names=["knee"],
+            write_root_state_to_sim=lambda *_a, **_k: None,
+            write_joint_state_to_sim=lambda *_a, **_k: None,
+        )
         env = SimpleNamespace(scene=Scene(robot=robot), cfg=SimpleNamespace(seed=0), num_envs=2, device="cpu")
         starts = [start("low-b", 0.055)]
         restore_start(env, None, starts, [1])
         env.episode_length_buf = torch.tensor([1, 149])
         raised = torch.full((2,), 0.057)
         delta = progress_delta(env, FIXED_REWARD, raised)
-        torch.testing.assert_close(delta, torch.full((2,), 2/60))
+        torch.testing.assert_close(delta, torch.full((2,), 2 / 60))
         restored = progress_delta(env, FIXED_REWARD, torch.full((2,), 0.055))
         torch.testing.assert_close(delta + restored, torch.zeros(2))
         progress_delta(env, FIXED_REWARD, raised)
         restore_start(env, torch.tensor([0]), starts, [1])
-        torch.testing.assert_close(progress_delta(env, FIXED_REWARD, raised), torch.tensor([2/60, 0]))
+        torch.testing.assert_close(progress_delta(env, FIXED_REWARD, raised), torch.tensor([2 / 60, 0]))
         self.assertEqual(env._standup_reset_counts.tolist(), [3])
 
     def test_reset_weights_and_reward_overrides_are_checked(self):
-        groups = [{"id": "low", "weight": 0.3, "starts": [start("a", 0.05), start("b", 0.05)]},
-                  {"id": "standing", "weight": 0.7, "starts": [start("c", 0.115)]}]
+        groups = [
+            {"id": "low", "weight": 0.3, "starts": [start("a", 0.05), start("b", 0.05)]},
+            {"id": "standing", "weight": 0.7, "starts": [start("c", 0.115)]},
+        ]
         cases, weights = read_starts(json.dumps({"groups": groups}))
         self.assertEqual([case["id"] for case in cases], ["a", "b", "c"])
         self.assertEqual(weights, [0.15, 0.15, 0.7])
@@ -126,13 +143,13 @@ class StandUpTests(unittest.TestCase):
             starts = root / "starts"
             starts.mkdir(parents=True)
             (root / "round.json").write_text('{"runId":"candidate","initialization":null}')
-            source = {"recordings": [
-                {"recordingId": str(i), "mcapSha256": str(i) * 64} for i in range(4)
-            ], "trainingGroups": [{"starts": ["train"]}]}
+            source = {
+                "recordings": [{"recordingId": str(i), "mcapSha256": str(i) * 64} for i in range(4)],
+                "trainingGroups": [{"starts": ["train"]}],
+            }
 
             def save(start_id, recording, height=0.087):
-                document = {**source["recordings"][recording],
-                            "initialState": {"rootPose": [0, 0, height, 1, 0, 0, 0]}}
+                document = {**source["recordings"][recording], "initialState": {"rootPose": [0, 0, height, 1, 0, 0, 0]}}
                 (starts / f"{start_id}.json").write_text(json.dumps(document))
 
             save("train", 0)
@@ -181,12 +198,21 @@ class StandUpTests(unittest.TestCase):
             config = reward_config(FIXED_REWARD, 0.02)
             (path / "reward-config.json").write_text(json.dumps(config))
             header = {"version": 2, "reward_sha256": config["sha256"], "reward_columns": TERMS}
-            row = {"step": 1, "env": 0, "start": "a",
-                   "transition": {"start_height_m": 0.055, "previous_height_m": 0.055,
-                                  "previous_progress": 0.0, "progress": 0.1,
-                                  "action": [0.5, -0.5], "previous_action": [0, 0]},
-                   "inputs": [0.061, 0, 1, 1, 0, 0, 0, 0, 0.1, 0.25]}
-            raw = [math.exp(-((0.061 - 0.115) / 0.035)**2), 0.1, 0.25]
+            row = {
+                "step": 1,
+                "env": 0,
+                "start": "a",
+                "transition": {
+                    "start_height_m": 0.055,
+                    "previous_height_m": 0.055,
+                    "previous_progress": 0.0,
+                    "progress": 0.1,
+                    "action": [0.5, -0.5],
+                    "previous_action": [0, 0],
+                },
+                "inputs": [0.061, 0, 1, 1, 0, 0, 0, 0, 0.1, 0.25],
+            }
+            raw = [math.exp(-(((0.061 - 0.115) / 0.035) ** 2)), 0.1, 0.25]
             contribution = [value * weight for value, weight in zip(raw, (0.02, 0.004, -0.0004))]
             row.update(raw=raw, contribution=contribution, total=sum(contribution))
             path.joinpath("reward-steps.jsonl").write_text("\n".join(map(json.dumps, (header, row))))
@@ -206,17 +232,33 @@ class StandUpTests(unittest.TestCase):
             left.write_text("\n".join(map(json.dumps, (sample, {**sample, "step": 2}, {**sample, "step": 3}))))
             native = {key: value for key, value in sample.items() if key != "start"}
             record = {"timestamp_ms": 1, "app_session_id": "test", "category": "training.preview", "level": "info"}
-            right.write_text("\n".join(map(json.dumps, (
-                {**record, "event": "request", "context": {"startId": "a"}},
-                {**record, "event": "sample", "context": {**native, "action": [0.2] * 14}},
-                {**record, "event": "policy_trace", "category": "policy", "context": None},
-                {**record, "event": "sample", "context": {**native, "step": 3, "lastError": "bad inference"}},
-            ))))
+            right.write_text(
+                "\n".join(
+                    map(
+                        json.dumps,
+                        (
+                            {**record, "event": "request", "context": {"startId": "a"}},
+                            {**record, "event": "sample", "context": {**native, "action": [0.2] * 14}},
+                            {**record, "event": "policy_trace", "category": "policy", "context": None},
+                            {
+                                **record,
+                                "event": "sample",
+                                "context": {**native, "step": 3, "lastError": "bad inference"},
+                            },
+                        ),
+                    )
+                )
+            )
             result = compare_controls(controls(left), controls(right), 1e-6)
         self.assertEqual(result["first_mismatch"]["signal"], "action")
         self.assertEqual(result["rows"][0]["signals"]["actuator_history"]["status"], "missing")
         self.assertEqual(result["rows"][1]["status"], "not_executed")
         self.assertEqual(result["rows"][2]["status"], "replay_error")
         upright = {"feet_only": True, "nonfoot": False, "tilt": 10, "height": 0.11, "omega": 0, "vz": 0}
-        self.assertFalse(physical_events([upright] * 9, True, ReplayRules(
-            steps=8, settle_steps=3, stand_by_step=3, final_contact_steps=4, hold_min_m=0.12))["pass"])
+        self.assertFalse(
+            physical_events(
+                [upright] * 9,
+                True,
+                ReplayRules(steps=8, settle_steps=3, stand_by_step=3, final_contact_steps=4, hold_min_m=0.12),
+            )["pass"]
+        )

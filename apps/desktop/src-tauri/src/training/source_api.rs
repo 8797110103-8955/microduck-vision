@@ -19,12 +19,13 @@ enum Request {
         interval_id: String,
         directory: PathBuf,
     },
+    ResolveClip { clip_id: String },
     ProjectStart {
         recording_id: String,
         mcap_sha256: String,
         segment: u32,
         tick: u64,
-        task: TaskBodyDescription,
+        task: Box<TaskBodyDescription>,
     },
 }
 
@@ -45,6 +46,10 @@ pub(crate) fn run(config: &Path) -> Result<(), String> {
             interval_id,
             &directory,
         )?),
+        Request::ResolveClip { clip_id } => {
+            let (directory, _) = clips::resolve(config, &clip_id)?;
+            serde_json::to_value(directory)
+        }
         Request::ProjectStart {
             recording_id,
             mcap_sha256,
@@ -65,7 +70,7 @@ pub(crate) fn run(config: &Path) -> Result<(), String> {
                 mcap_sha256,
                 segment,
                 tick,
-                task_description: task,
+                task_description: *task,
                 initial_state,
                 frozen: false,
             }).map_err(|error| error.to_string())?;

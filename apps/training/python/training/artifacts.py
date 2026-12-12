@@ -16,8 +16,11 @@ def write_artifact(run_dir, profile, *, domain_randomization, model_path=None, d
     original_metadata = {item.key: item.value for item in model.metadata_props}
     metadata = {**original_metadata, **(onnx_metadata or {})}
     backlash = profile.simulation["response"]["encoder_through_backlash"]
-    velocity_delay = next(term["configuration"]["delay_max_lag"]
-                          for term in profile.task["policy_layout"]["observations"] if term["name"] == "joint_vel")
+    velocity_delay = next(
+        term["configuration"]["delay_max_lag"]
+        for term in profile.task["policy_layout"]["observations"]
+        if term["name"] == "joint_vel"
+    )
     if backlash:
         from mjlab.utils.spec import get_non_free_joints
 
@@ -28,8 +31,12 @@ def write_artifact(run_dir, profile, *, domain_randomization, model_path=None, d
         motors = profile.task["policy_layout"]["actions"][0]["joints"]
         spec = profile.robot_spec()
         allowed = {joint.name for joint in get_non_free_joints(spec)}
-        if (len(names) != len(set(names)) or len(home) != len(names)
-                or not set(motors).issubset(names) or not set(names).issubset(allowed)):
+        if (
+            len(names) != len(set(names))
+            or len(home) != len(names)
+            or not set(motors).issubset(names)
+            or not set(names).issubset(allowed)
+        ):
             raise ValueError("Backlash ONNX metadata does not describe the expected physical joints")
         metadata["joint_names"] = ",".join(motors)
         metadata["default_joint_pos"] = ",".join(home[names.index(joint)] for joint in motors)
@@ -54,10 +61,13 @@ def write_artifact(run_dir, profile, *, domain_randomization, model_path=None, d
     manifest = {
         "format_version": 1,
         "backend": {
-            "kind": profile.backend["kind"], "version": profile.backend["version"],
+            "kind": profile.backend["kind"],
+            "version": profile.backend["version"],
             "execution_fingerprint": profile.backend["execution_fingerprint"],
             "bam_fit_sha256": profile.backend["bam_fit"]["sha256"],
-            "configuration_sha256": hashlib.sha256(json.dumps(profile.backend, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+            "configuration_sha256": hashlib.sha256(
+                json.dumps(profile.backend, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest(),
         },
         "kind": "rl",
         "onnx_path": path.relative_to(output).as_posix(),
@@ -81,9 +91,9 @@ def write_artifact(run_dir, profile, *, domain_randomization, model_path=None, d
     }
     metadata = run_dir / "training-metadata.json"
     if metadata.is_file():
-        manifest["training"] = json.loads(metadata.read_bytes())
-        manifest["training_method"] = manifest["training"]["training_method"]
+        training = json.loads(metadata.read_bytes())
+        manifest["training"] = training
+        manifest["training_method"] = training["training_method"]
     pending = output / "artifact.json.tmp"
     pending.write_text(json.dumps(manifest, allow_nan=False, indent=2), encoding="utf-8")
     pending.replace(output / "artifact.json")
-

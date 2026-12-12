@@ -1,8 +1,8 @@
 """Teacher-initialized DeepMimic for preserving and improving forward motion."""
 
-from copy import deepcopy
 import hashlib
 import json
+from copy import deepcopy
 from pathlib import Path
 
 
@@ -25,8 +25,12 @@ class WalkingPlan:
         self.exploration_std = float(document.get("exploration_std", 0.08))
         self.forward_weight = float(document.get("forward_weight", 0.8))
         self.hold_reviews = document.get("hold_reviews", False)
-        if not (0 < self.learning_rate <= 0.001 and 0 < self.exploration_std <= 1
-                and 0 < self.forward_weight <= 5 and isinstance(self.hold_reviews, bool)):
+        if not (
+            0 < self.learning_rate <= 0.001
+            and 0 < self.exploration_std <= 1
+            and 0 < self.forward_weight <= 5
+            and isinstance(self.hold_reviews, bool)
+        ):
             raise ValueError("invalid DeepMimic walking plan")
         self.observations = motion.arrays["teacher_observation"].numpy()
         self.actions = motion.arrays["teacher_action"].numpy()
@@ -41,11 +45,15 @@ class WalkingPlan:
             "forward_weight": self.forward_weight,
         }
         binding.recipe["reference"]["forward_velocity"] = {
-            "weight": self.forward_weight, "scale": 0.14, "unit": "m/s",
+            "weight": self.forward_weight,
+            "scale": 0.14,
+            "unit": "m/s",
         }
         cfg.env.rewards["track_linear_velocity"].weight = self.forward_weight
         cfg.agent.actor.distribution_cfg = {
-            **cfg.agent.actor.distribution_cfg, "init_std": self.exploration_std, "std_type": "log",
+            **cfg.agent.actor.distribution_cfg,
+            "init_std": self.exploration_std,
+            "std_type": "log",
         }
         cfg.agent.algorithm.learning_rate = self.learning_rate
         cfg.agent.algorithm.schedule = "fixed"
@@ -59,6 +67,7 @@ class WalkingPlan:
         if not from_teacher:
             return None
         import numpy as np
+
         from training.actor_transfer import transfer_onnx_actor
 
         expected, transfer_error = transfer_onnx_actor(actor, self.teacher, self.observations)

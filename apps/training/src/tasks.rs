@@ -1,5 +1,7 @@
 //! Read-only descriptions of configurations supplied by the Python task registry.
 
+use std::collections::BTreeMap;
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum ParameterKind {
@@ -30,6 +32,7 @@ pub struct TaskParameter {
     pub minimum: Option<f64>,
     pub maximum: Option<f64>,
     pub choices: Vec<String>,
+    pub choice_labels: BTreeMap<String, String>,
     pub help: Option<String>,
     pub label: Option<String>,
 }
@@ -44,6 +47,8 @@ pub enum TaskSource {
     Recording {
         label: String,
         name_suffix: Option<String>,
+        recording_flag: String,
+        clip_flag: String,
     },
     Script {
         label: String,
@@ -55,20 +60,12 @@ pub enum TaskSource {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-pub struct TaskBaseline {
-    pub recipe: String,
-    pub label: String,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
 pub struct DesktopTrainingTask {
     pub task_id: String,
     pub label: String,
     pub source: TaskSource,
     pub experiment_prefix: String,
     pub recipe: String,
-    pub baseline: Option<TaskBaseline>,
     pub recorded_preview: bool,
 }
 
@@ -84,6 +81,16 @@ pub struct TaskEnvironmentConfiguration {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
+pub struct RandomizationParameter {
+    pub key: String,
+    pub label: String,
+    pub minimum: f64,
+    pub maximum: f64,
+    pub unit: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct TaskConfiguration {
     pub task_id: String,
     pub runner: String,
@@ -93,22 +100,5 @@ pub struct TaskConfiguration {
     pub play: TaskEnvironmentConfiguration,
     pub rl_json: String,
     pub parameters: Vec<TaskParameter>,
-}
-
-impl TaskConfiguration {
-    pub fn unsigned_default(&self, key: &str) -> Result<u32, String> {
-        self.parameters
-            .iter()
-            .find(|field| field.key == key)
-            .and_then(|field| match field.default_value {
-                Some(ParameterDefault::Unsigned(value)) => Some(value),
-                _ => None,
-            })
-            .ok_or_else(|| {
-                format!(
-                    "Python task {} has no integer default for {key}",
-                    self.task_id
-                )
-            })
-    }
+    pub randomization: Vec<RandomizationParameter>,
 }

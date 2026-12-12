@@ -26,7 +26,10 @@ fn desktop_preparation_uses_the_same_python_contract_as_the_cli() {
 
     let run_id = new_training_run_id();
     let directory = super::super::rounds::allocate(Some(&config), &mut input, &run_id).unwrap();
-    let (mut command, _) = prepare_rl_command(&state, &input, &project, &directory, None).unwrap();
+    let mut metadata = training_metadata(&state, &input, &run_id).unwrap();
+    let (mut command, _) =
+        prepare_mjlab_command(&state, &input, &project, &directory, "run", true, &mut metadata)
+            .unwrap();
     let output = command.output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let signature = |directory: &Path| serde_json::from_slice::<serde_json::Value>(
@@ -47,7 +50,6 @@ fn persisted_training_progress_restores_results_without_claiming_an_orphan_is_ru
     let mut input = TrainingStartInput {
         initialization: None,
         replace_existing_experiment: false,
-        deepmimic: None,
         program: "uv".into(),
         args: vec![
             "run".into(),

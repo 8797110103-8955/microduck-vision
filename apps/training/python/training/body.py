@@ -7,14 +7,13 @@ import binascii
 import hashlib
 import json
 import math
-
-import torch
+from collections import deque
 from dataclasses import dataclass, fields, replace
 from pathlib import Path, PurePosixPath
 
+import torch
 from mjlab_microduck.actuator import BacklashEncoderBamActuatorCfg, FrictionDRBamActuatorCfg
 from mjlab_microduck.actuator.friction_dr_bam import BacklashEncoderBamActuator, FrictionDRBamActuator
-
 
 UNITS = {"angle": "rad", "angular_velocity": "rad/s", "length": "m", "time": "s", "voltage": "V"}
 
@@ -106,8 +105,10 @@ class SimulationProfile:
         import mujoco
 
         robot = self.simulation["scenario"]["robot_xml"]
-        spec = mujoco.MjSpec.from_string(self.assets[robot].decode("utf-8"),
-            assets={name: data for name, data in self.assets.items() if name != robot})
+        spec = mujoco.MjSpec.from_string(
+            self.assets[robot].decode("utf-8"),
+            assets={name: data for name, data in self.assets.items() if name != robot},
+        )
         if self.backend["name_servo_collision_geoms"]:
             from mjlab_microduck.robot.microduck_constants import name_servo_collision_geoms
 
@@ -122,18 +123,33 @@ def load_profile(path):
         if envelope["format_version"] != 2 or envelope["units"] != UNITS:
             raise ValueError("unsupported training profile version or units")
         execution, task, backend = envelope["profile"], envelope["task"], envelope["backend"]
-        if (execution["format_version"] != 1 or execution["execution_kind"] != "simulation"
-                or execution["gain_mode"] != "fixed_model" or execution["physical_gains"] is not None
-                or not _digest(execution["execution_fingerprint"])):
+        if (
+            execution["format_version"] != 1
+            or execution["execution_kind"] != "simulation"
+            or execution["gain_mode"] != "fixed_model"
+            or execution["physical_gains"] is not None
+            or not _digest(execution["execution_fingerprint"])
+        ):
             raise ValueError("invalid simulation execution profile")
         layout, home = execution["joint_order"], execution["home_pose_rad"]
-        if (not layout or any(not isinstance(name, str) or not name for name in layout)
-                or len(layout) != len(set(layout)) or len(layout) != len(home) or not all(map(_number, home))):
+        if (
+            not layout
+            or any(not isinstance(name, str) or not name for name in layout)
+            or len(layout) != len(set(layout))
+            or len(layout) != len(home)
+            or not all(map(_number, home))
+        ):
             raise ValueError("invalid canonical joint layout or home pose")
         periods = execution["periods"]
         physics, decimation, control = periods["physics_s"], periods["physics_substeps"], periods["control_s"]
-        if (not _number(physics) or physics <= 0 or type(decimation) is not int or decimation < 1
-                or not _number(control) or not math.isclose(control, physics * decimation, abs_tol=1e-12)):
+        if (
+            not _number(physics)
+            or physics <= 0
+            or type(decimation) is not int
+            or decimation < 1
+            or not _number(control)
+            or not math.isclose(control, physics * decimation, abs_tol=1e-12)
+        ):
             raise ValueError("invalid simulation periods")
         fit_path = path.parent / "bam-fit.json"
         validate_backend(backend, execution, fit_path)
@@ -143,26 +159,33 @@ def load_profile(path):
         root_home = execution["simulation"]["root_home_pose"]
         if len(root_home) != 7 or not all(map(_number, root_home)):
             raise ValueError("invalid root home pose")
-        if (task is None or source["scene_xml"] is not None or source["task_id"] != task["task_id"]
-                or robot not in assets or task["robot_xml"] != robot
-                or task["robot_sha256"] != hashlib.sha256(assets[robot]).hexdigest()
-                or task["joint_order"] != layout or task["home_pose_rad"] != home
-                or task["periods"] != periods or task["root_home_pose"] != root_home
-                or task["requires_backlash"] != backend["encoder_through_backlash"]):
+        if (
+            task is None
+            or source["scene_xml"] is not None
+            or source["task_id"] != task["task_id"]
+            or robot not in assets
+            or task["robot_xml"] != robot
+            or task["robot_sha256"] != hashlib.sha256(assets[robot]).hexdigest()
+            or task["joint_order"] != layout
+            or task["home_pose_rad"] != home
+            or task["periods"] != periods
+            or task["root_home_pose"] != root_home
+            or task["requires_backlash"] != backend["encoder_through_backlash"]
+        ):
             raise ValueError("training description and resolved robot profile disagree")
         return SimulationProfile(execution, task, assets, backend, fit_path)
     except (KeyError, TypeError, binascii.Error, OSError) as error:
         raise ValueError(f"invalid training profile: {error}") from error
 
 
-class _ResolvedMotor:
+class _ResolvedMotor(FrictionDRBamActuator):
     def __init__(self, cfg, entity, target_ids, target_names):
         super().__init__(cfg, entity, target_ids, target_names)
         for name in ("error_gain", "max_pwm", "max_current"):
             setattr(self._bam_model.actuator, name, getattr(cfg, name))
 
 
-class ResolvedBamActuator(_ResolvedMotor, FrictionDRBamActuator):
+class ResolvedBamActuator(_ResolvedMotor):
     pass
 
 
@@ -196,7 +219,7 @@ def configure_robot(env_cfg, profile, run_dir, *, domain_randomization):
         raise ValueError("task requires one BAM actuator group")
     original = robot.articulation.actuators[0]
     if not isinstance(original, FrictionDRBamActuatorCfg):
-        raise ValueError("task requires a BAM actuator group")
+        raise ValueError("task requires a BAM actuator group")  # noqa: TRY004 - invalid task configuration
     backlash = profile.backend["encoder_through_backlash"]
     if isinstance(original, BacklashEncoderBamActuatorCfg) != backlash:
         raise ValueError("task encoder feedback and resolved model disagree")
@@ -207,8 +230,9 @@ def configure_robot(env_cfg, profile, run_dir, *, domain_randomization):
     if not domain_randomization:
         options.update(vin_range=None, vin_drop_gain_range=(voltage_drop,) * 2)
     cfg_type = ResolvedBacklashCfg if backlash else ResolvedBamCfg
-    env_cfg.scene.entities["robot"] = replace(robot,
-        articulation=replace(robot.articulation, actuators=(cfg_type(**options),)), spec_fn=profile.robot_spec)
+    env_cfg.scene.entities["robot"] = replace(
+        robot, articulation=replace(robot.articulation, actuators=(cfg_type(**options),)), spec_fn=profile.robot_spec
+    )
 
 
 class PendingTargets:
@@ -238,8 +262,7 @@ class PendingTargets:
         return result
 
 
-
-class TargetHistoryActuator:
+class TargetHistoryActuator(FrictionDRBamActuator):
     @property
     def history_target_names(self):
         return tuple(self._target_names)
@@ -250,16 +273,17 @@ class TargetHistoryActuator:
         self.physics_pending = False
         self._physics_advance = False
         self._last_torque = None
-        self._applied_target_trace = None
+        self._applied_target_trace: deque[torch.Tensor] | None = None
 
     def trace_applied_targets(self, env_count, substeps):
-        from collections import deque
-
         self._applied_target_trace = deque(maxlen=substeps)
         self._trace_env_count = env_count
 
     def recent_applied_targets(self):
-        return torch.stack(tuple(self._applied_target_trace), dim=1)
+        trace = self._applied_target_trace
+        if trace is None:
+            raise RuntimeError("Actuator target tracing has not been enabled")
+        return torch.stack(tuple(trace), dim=1)
 
     def reset(self, env_ids=None):
         super().reset(env_ids)
@@ -283,7 +307,7 @@ class TargetHistoryActuator:
             target = self.target_history.apply(delayed.position_target, self._delay_buffer.current_lags)
             delayed = replace(delayed, position_target=target)
         if self._applied_target_trace is not None:
-            self._applied_target_trace.append(delayed.position_target[:self._trace_env_count].detach().clone())
+            self._applied_target_trace.append(delayed.position_target[: self._trace_env_count].detach().clone())
         return delayed
 
     def compute(self, cmd):

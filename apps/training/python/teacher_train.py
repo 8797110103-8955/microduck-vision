@@ -31,8 +31,10 @@ def main():
         raise ValueError("This trainer supports feed-forward policies")
     torch.manual_seed(0)
     student = torch.nn.Sequential(
-        torch.nn.Linear(observations.shape[1], 256), torch.nn.ELU(),
-        torch.nn.Linear(256, 256), torch.nn.ELU(),
+        torch.nn.Linear(observations.shape[1], 256),
+        torch.nn.ELU(),
+        torch.nn.Linear(256, 256),
+        torch.nn.ELU(),
         torch.nn.Linear(256, actions.shape[1]),
     )
     optimizer = torch.optim.Adam(student.parameters(), lr=3e-4)
@@ -51,18 +53,25 @@ def main():
     student.eval()
     onnx_path = args.output / "student.onnx"
     torch.onnx.export(
-        student, observations[:1], onnx_path,
-        input_names=["observation"], output_names=["action"],
+        student,
+        (observations[:1],),
+        onnx_path,
+        input_names=["observation"],
+        output_names=["action"],
         dynamic_axes={"observation": {0: "batch"}, "action": {0: "batch"}},
-        opset_version=17, dynamo=False,
+        opset_version=17,
+        dynamo=False,
     )
     metadata = {
         "architecture": [observations.shape[1], 256, 256, actions.shape[1]],
-        "activation": "ELU", "policy_contract": contract,
+        "activation": "ELU",
+        "policy_contract": contract,
         "source_dataset": str(args.dataset.resolve()),
         "source_sha256": hashlib.sha256((args.dataset / "samples.jsonl").read_bytes()).hexdigest(),
-        "samples": len(rows), "epochs": args.epochs,
-        "input": "recorded_policy_input", "output": "raw_teacher_action",
+        "samples": len(rows),
+        "epochs": args.epochs,
+        "input": "recorded_policy_input",
+        "output": "raw_teacher_action",
     }
     (args.output / "student.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 

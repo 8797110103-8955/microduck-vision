@@ -1,18 +1,16 @@
 import json
 import unittest
 
-from training.tasks import desktop_tasks, registered_tasks, task_configuration
-from training.runtime import task_config
 from eureka.task import TASK_ID
+from training.runtime import task_config
+from training.tasks import desktop_tasks, registered_tasks, task_configuration
 
 
 class TaskConfigurationTests(unittest.TestCase):
     def test_desktop_presentations_select_registered_tasks_and_parameters(self):
         tasks = desktop_tasks()
         self.assertEqual([task["source"]["kind"] for task in tasks], ["recording", "script"])
-        with self.subTest(task=tasks[0]["taskId"]):
-            self.assertIn(tasks[0]["taskId"], registered_tasks())
-            self.assertIsNotNone(tasks[0]["baseline"])
+        self.assertIn(tasks[0]["taskId"], registered_tasks())
         script = tasks[1]
         self.assertEqual(script["taskId"], TASK_ID)
         fields = {field["key"]: field for field in task_configuration(TASK_ID)["parameters"]}
@@ -20,6 +18,36 @@ class TaskConfigurationTests(unittest.TestCase):
         self.assertEqual(parameter["kind"], "path")
         self.assertIn(parameter["defaultValue"], script["source"]["placeholder"])
         self.assertTrue(fields["iterations"]["label"])
+        reward = fields["reward"]
+        self.assertEqual(reward["flag"], "--reward")
+        self.assertEqual(reward["defaultValue"], reward["choices"][-1])
+        self.assertEqual(reward["choices"], list(reward["choiceLabels"]))
+        batches = [int(key.partition("-")[0]) for key in reward["choices"]]
+        self.assertEqual(batches, sorted(batches))
+        expected = {"num_envs": 6912, "iterations": 30, "seed": 42}
+        for task in tasks:
+            with self.subTest(task=task["taskId"]):
+                self.assertNotIn("baseline", task)
+                configuration = task_configuration(task["taskId"])
+                self.assertEqual(
+                    {field["key"] for field in configuration["randomization"]},
+                    {"vin", "vin_drop_gain", "bam_friction_scale", "foot_friction"},
+                )
+                cfg = task_config(task["taskId"], [])
+                self.assertEqual(
+                    {
+                        "num_envs": cfg.env.scene.num_envs,
+                        "iterations": cfg.agent.max_iterations,
+                        "seed": cfg.agent.seed,
+                    },
+                    expected,
+                )
+                defaults = {
+                    field["key"]: field["defaultValue"]
+                    for field in configuration["parameters"]
+                    if field["label"] and field["flag"] and field["kind"] == "integer"
+                }
+                self.assertEqual(defaults, expected)
 
     def test_all_registered_tasks_expose_serializable_training_play_and_rl_defaults(self):
         tasks = registered_tasks()
@@ -40,7 +68,9 @@ class TaskConfigurationTests(unittest.TestCase):
                 self.assertEqual(fields["seed"]["minimum"], 0)
                 self.assertIsNone(fields["learning_rate"]["flag"])
                 self.assertEqual("standup_reward" in fields, task_id == TASK_ID)
+                self.assertEqual("reward" in fields, task_id == TASK_ID)
                 self.assertEqual("deepmimic_plan" in fields, task_id.startswith("Microduck-DeepMimic-"))
+                self.assertNotIn("deepmimic_baseline", fields)
                 for mode in ("training", "play"):
                     self.assertGreater(result[mode]["controlHz"], 0)
                     config = json.loads(result[mode]["json"])
@@ -57,10 +87,16 @@ class TaskConfigurationTests(unittest.TestCase):
 
     def test_repeat_queries_and_upstream_defaults(self):
         from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
+
         from training.runtime import describe_value
 
-        for task_id in ("Mjlab-Velocity-Flat-MicroDuck", "Mjlab-VelStand-Flat-Backlash-MicroDuck",
-                        "Mjlab-StandUp-Flat-Backlash-MicroDuck", "Microduck-DeepMimic-Velstand-Flat-v1", TASK_ID):
+        for task_id in (
+            "Mjlab-Velocity-Flat-MicroDuck",
+            "Mjlab-VelStand-Flat-Backlash-MicroDuck",
+            "Mjlab-StandUp-Flat-Backlash-MicroDuck",
+            "Microduck-DeepMimic-Velstand-Flat-v1",
+            TASK_ID,
+        ):
             with self.subTest(task_id=task_id):
                 before = task_configuration(task_id)
                 self.assertEqual(task_config(task_id, []).env.scene.num_envs, 6912)
@@ -73,6 +109,7 @@ class TaskConfigurationTests(unittest.TestCase):
                 self.assertEqual(json.loads(before["play"]["json"]), describe_value(load_env_cfg(task_id, play=True)))
                 self.assertEqual(json.loads(before["rlJson"]), describe_value(load_rl_cfg(task_id)))
                 runner = load_runner_cls(task_id)
+                assert runner is not None
                 self.assertEqual(before["runner"], f"{runner.__module__}.{runner.__qualname__}")
 
     def test_standup_reuses_the_task_overrides_and_body_observations(self):

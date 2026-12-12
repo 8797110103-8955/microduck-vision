@@ -275,16 +275,12 @@ pub(crate) fn list(config: Option<&Path>) -> Result<Vec<RoundSummary>, String> {
 }
 
 fn task_id(input: &TrainingStartInput) -> Result<&str, String> {
-    if input.deepmimic.is_some() {
-        Ok(microduck_training::deepmimic::TASK_ID)
-    } else {
-        input
-            .args
-            .get(2)
-            .filter(|s| !s.is_empty())
-            .map(String::as_str)
-            .ok_or_else(|| "缺少训练任务".into())
-    }
+    input
+        .args
+        .get(2)
+        .filter(|s| !s.is_empty())
+        .map(String::as_str)
+        .ok_or_else(|| "缺少训练任务".into())
 }
 
 pub(super) struct ExperimentReplacement {
@@ -621,7 +617,6 @@ mod tests {
             recipe: "round-test".into(),
             teacher_motion_provenance: "task".into(),
             dataset_path: None,
-            deepmimic: None,
         }
     }
 

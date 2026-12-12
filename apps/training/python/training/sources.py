@@ -24,7 +24,9 @@ class SourceContext:
         result = subprocess.run(
             [self.executable, "--config-dir", self.config, "training-data"],
             input=json.dumps({"operation": operation, **parameters}, allow_nan=False),
-            encoding="utf-8", capture_output=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
         )
         if result.returncode:
             raise ValueError(result.stderr.strip() or f"Native recording operation failed ({result.returncode})")
@@ -34,20 +36,40 @@ class SourceContext:
         return self.native("intervals", recording_id=recording_id)
 
     def export_interval(self, recording_id, interval_id, directory):
-        return self.native("export_interval", recording_id=recording_id,
-                           interval_id=interval_id, directory=str(directory))
+        return self.native(
+            "export_interval", recording_id=recording_id, interval_id=interval_id, directory=str(directory)
+        )
+
+    def clip_directory(self, clip_id):
+        return Path(self.native("resolve_clip", clip_id=clip_id))
 
     def project_start(self, recording_id, mcap_sha256, segment, tick):
-        return self.native("project_start", recording_id=recording_id, mcap_sha256=mcap_sha256,
-                           segment=segment, tick=tick, task=self.task)
+        return self.native(
+            "project_start",
+            recording_id=recording_id,
+            mcap_sha256=mcap_sha256,
+            segment=segment,
+            tick=tick,
+            task=self.task,
+        )
 
     @property
     def can_replay(self):
         return bool(self.executable and self.config and self.machine)
 
     def replay(self, run_id, checkpoint, *, steps=None, start=None, startup=None):
-        command = [self.executable, "--config-dir", self.config, "preview",
-                   "--machine", self.machine, "--run-id", run_id, "--checkpoint", checkpoint]
+        command = [
+            self.executable,
+            "--config-dir",
+            self.config,
+            "preview",
+            "--machine",
+            self.machine,
+            "--run-id",
+            run_id,
+            "--checkpoint",
+            checkpoint,
+        ]
         if steps is not None:
             command += ["--steps", str(steps)]
         if start is not None:

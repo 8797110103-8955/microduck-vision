@@ -4,10 +4,15 @@ export const desktopTasks = [
   {
     taskId: "Microduck-DeepMimic-Velstand-Flat-v1",
     label: "DeepMimic · 行走模仿",
-    source: { kind: "recording", label: "奖励来源", nameSuffix: "-deepmimic" },
+    source: {
+      kind: "recording",
+      label: "奖励来源",
+      nameSuffix: "-deepmimic",
+      recordingFlag: "--deepmimic-recording",
+      clipFlag: "--deepmimic-clip-id",
+    },
     recipe: "deepmimic",
     experimentPrefix: "deepmimic",
-    baseline: { recipe: "ppo-baseline", label: "PPO 基线" },
     recordedPreview: false,
   },
   {
@@ -22,7 +27,6 @@ export const desktopTasks = [
     },
     recipe: "eureka",
     experimentPrefix: "eureka-velstand",
-    baseline: null,
     recordedPreview: true,
   },
 ] satisfies Awaited<ReturnType<typeof commands.trainingTasks>>;
@@ -32,7 +36,7 @@ export function taskConfiguration(
 ): Awaited<ReturnType<typeof commands.trainingTaskConfiguration>> {
   const appTask = taskId.startsWith("Microduck-");
   const numEnvs = appTask ? 6912 : 64;
-  const iterations = taskId.startsWith("Microduck-Eureka-") ? 30 : 100;
+  const iterations = appTask ? 30 : 100;
   return {
     taskId,
     runner: "fixture.Runner",
@@ -53,6 +57,9 @@ export function taskConfiguration(
       json: '{"mode":"play"}',
     },
     rlJson: '{"algorithm":"PPO"}',
+    randomization: appTask
+      ? [{ key: "vin", label: "BAM 供电电压", minimum: 6.5, maximum: 8.2, unit: "V" }]
+      : [],
     parameters: [
       ...[
         {
@@ -77,12 +84,18 @@ export function taskConfiguration(
           key: "seed",
           label: "随机种子",
           flag: "--seed",
-          defaultValue: 0,
+          defaultValue: 42,
           defaultSource: "task",
           minimum: 0,
           maximum: 2147483647,
         },
-      ].map((field) => ({ ...field, kind: "integer" as const, choices: [], help: null })),
+      ].map((field) => ({
+        ...field,
+        kind: "integer" as const,
+        choices: [],
+        choiceLabels: {},
+        help: null,
+      })),
       {
         key: "eureka_source",
         label: null,
@@ -93,8 +106,30 @@ export function taskConfiguration(
         minimum: null,
         maximum: null,
         choices: [],
+        choiceLabels: {},
         help: null,
       },
+      ...(taskId === desktopTasks[1].taskId
+        ? [
+            {
+              key: "reward",
+              label: "奖励来源",
+              flag: "--reward",
+              kind: "text" as const,
+              defaultValue: "032-middle-ankle",
+              defaultSource: "method",
+              minimum: null,
+              maximum: null,
+              choices: ["014-straight-crouch", "029-startup-phase", "032-middle-ankle"],
+              choiceLabels: {
+                "014-straight-crouch": "014 · 蹲姿起步朝向保持",
+                "029-startup-phase": "029 · 分阶段评分",
+                "032-middle-ankle": "032 · 中位起身踝关节短程引导",
+              },
+              help: null,
+            },
+          ]
+        : []),
     ],
   };
 }

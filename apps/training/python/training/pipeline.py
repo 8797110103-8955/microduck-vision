@@ -4,16 +4,18 @@ import argparse
 import hashlib
 import json
 import os
+import secrets
 import sys
 from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 
-from training.parameters import common_options, effective_values, requested_values
-from training.runtime import DEFAULT_NUM_ENVS, task_config, describe_task, install_profile
+from training import randomization
 from training.artifacts import write_artifact
+from training.parameters import SEED_MAX, common_options, effective_values, requested_values
+from training.runtime import DEFAULT_NUM_ENVS, describe_task, install_profile, task_config
 from training.scoring import score_round
 from training.sources import SourceContext
-from training.tasks import application_package, register_application_tasks, training_method
+from training.tasks import application_package, register_application_tasks, task_randomization, training_method
 
 
 def parse_parameters(argv):
@@ -25,6 +27,8 @@ def parse_parameters(argv):
     parser.add_argument("--run-dir", type=Path)
     parser.add_argument("--preview-bodies", type=json.loads)
     common_options(parser)
+    parser.add_argument("--client", choices=("desktop", "cli"), default="cli", help=argparse.SUPPRESS)
+    parser.add_argument("--resolved-seed", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--teacher-spec", type=Path)
     parser.add_argument("--evaluation-steps", type=int, default=100)
     parser.add_argument("--evaluation-seed", type=int, default=0)
@@ -54,13 +58,23 @@ def parse_parameters(argv):
 def load_configuration(args, trailing, method, joints, target_model):
     target_environment = getattr(method, "target_environment", None)
     source_factory = getattr(method, "source_spec_factory", None)
-    cfg = task_config(args.task, trailing, num_envs=args.num_envs, terrain=args.terrain,
-                      seed=args.seed, iterations=args.iterations,
-                      default_num_envs=1 if args.operation == "evaluate-teacher" else DEFAULT_NUM_ENVS,
-                      environment=target_environment(target_model) if target_environment else None)
+    cfg = task_config(
+        args.task,
+        trailing,
+        num_envs=args.num_envs,
+        terrain=args.terrain,
+        seed=args.seed,
+        iterations=args.iterations,
+        default_num_envs=1 if args.operation == "evaluate-teacher" else DEFAULT_NUM_ENVS,
+        environment=target_environment(target_model) if target_environment else None,
+    )
     source_factory = source_factory(target_model) if source_factory else None
     description = describe_task(args.task, cfg.env, joints, source_spec_factory=source_factory)
-    binding = method.bind(args, cfg, description, SourceContext(args, description, target_model)) if method is not None else None
+    binding = (
+        method.bind(args, cfg, description, SourceContext(args, description, target_model))
+        if method is not None
+        else None
+    )
     return cfg, description, binding, source_factory
 
 
@@ -74,14 +88,25 @@ def main(argv=None):
     if trailing and trailing[0] == "--":
         trailing = trailing[1:]
     try:
-        domain_randomization = (args.domain_randomization != "off" if method is None
-                                else method.validate_options(args))
+        if method is not None:
+            method.validate_options(args)
     except ValueError as error:
         parser.error(str(error))
     from mjlab_microduck.checkpoints import consume_init_flag
 
     trailing = consume_init_flag(trailing)
     requested = requested_values(args, flags, method_options)
+    randomization_fields = task_randomization(args.task)
+    run_arguments = []
+    if args.resolved_seed is not None:
+        if args.operation != "run" or args.seed is not None or args.described_input_sha256 is None:
+            parser.error("a resolved seed belongs to a run with its original describe result")
+        args.seed = args.resolved_seed
+    elif randomization_fields and args.seed is None and args.client == "cli":
+        if args.described_input_sha256 is not None:
+            parser.error("pass the effective --seed returned by describe")
+        args.seed = secrets.randbelow(SEED_MAX) + 1
+        run_arguments = ["--resolved-seed", str(args.seed)]
     if trailing:
         requested["upstream_options"] = trailing
 
@@ -93,13 +118,14 @@ def main(argv=None):
             parser.error("describe requires --joint-order")
         with redirect_stdout(sys.stderr):
             cfg, result, binding, _ = configure(args.joint_order, args.target_model or "xl330")
-            parameters = effective_values(cfg, domain_randomization)
-            if binding is not None:
-                parameters.update(binding.effective_parameters())
+            parameters = resolved_parameters(args, cfg, binding, randomization_fields)
             recordings = getattr(binding, "recording_models", {})
             result = {
-                **result, "training_inputs_sha256": training_inputs_sha256(binding, parameters),
+                **result,
+                "training_inputs_sha256": training_inputs_sha256(binding, parameters),
                 "training_parameters": {"requested": requested, "effective": parameters},
+                "run_arguments": run_arguments,
+                "run_metadata": method.run_metadata(args, cfg, binding) if method is not None else None,
                 "training_sources": {
                     "targetModelKind": args.target_model or "xl330",
                     "recordings": [{"id": key, "modelKinds": models} for key, models in sorted(recordings.items())],
@@ -113,12 +139,30 @@ def main(argv=None):
 
     run_dir = args.run_dir.resolve()
     run_dir.mkdir(parents=True, exist_ok=True)
-    tracking = (record_execution(run_dir, args.task, requested, domain_randomization)
-                if args.operation == "run" else nullcontext())
+    tracking = record_execution(run_dir, args.task, requested) if args.operation == "run" else nullcontext()
     with tracking as result:
-        execute(args, parser, configure, run_dir, domain_randomization, result)
+        execute(args, parser, configure, run_dir, randomization_fields, result)
     if args.operation == "run" and method is not None:
         score_round(args, method)
+
+
+def resolved_parameters(args, cfg, binding, randomization_fields):
+    enabled = cfg.agent.seed > 0 if randomization_fields else args.domain_randomization != "off"
+    if (
+        randomization_fields
+        and args.domain_randomization is not None
+        and enabled != (args.domain_randomization == "on")
+    ):
+        raise ValueError("Domain randomization follows --seed: 0 disables it and a positive seed enables it")
+    parameters = effective_values(cfg, enabled)
+    if randomization_fields:
+        parameters["randomization"] = {
+            "algorithm": randomization.ALGORITHM,
+            "parameters": randomization_fields if enabled else (),
+        }
+    if binding is not None:
+        parameters.update(binding.effective_parameters())
+    return parameters
 
 
 def training_inputs_sha256(binding, parameters):
@@ -135,21 +179,22 @@ def install_preview(args, cfg, profile):
         install_training_preview(cfg.env, profile, run_id, args.preview_bodies)
 
 
-def execute(args, parser, configure, run_dir, domain_randomization, result):
+def execute(args, parser, configure, run_dir, randomization_fields, result):
     from training.body import load_profile
 
     profile = load_profile(args.profile)
     if args.target_model is not None and profile.model_kind != args.target_model:
         raise ValueError("Selected target model differs from the resolved training profile")
     cfg, _, binding, source_factory = configure(profile.execution["joint_order"], profile.model_kind)
-    if args.described_input_sha256 is not None:
-        parameters = effective_values(cfg, domain_randomization)
-        if binding is not None:
-            parameters.update(binding.effective_parameters())
-        if training_inputs_sha256(binding, parameters) != args.described_input_sha256:
-            raise ValueError("Training inputs changed between describe and run")
+    parameters = resolved_parameters(args, cfg, binding, randomization_fields)
+    domain_randomization = parameters["domain_randomization"]
+    if (
+        args.described_input_sha256 is not None
+        and training_inputs_sha256(binding, parameters) != args.described_input_sha256
+    ):
+        raise ValueError("Training inputs changed between describe and run")
     if result is not None:
-        result["effective"].update(effective_values(cfg, domain_randomization), gpu_ids=cfg.gpu_ids)
+        result["effective"].update(parameters, gpu_ids=cfg.gpu_ids)
         if cfg.gpu_ids and os.environ.get("CUDA_VISIBLE_DEVICES") != "":
             import torch
 
@@ -160,9 +205,15 @@ def execute(args, parser, configure, run_dir, domain_randomization, result):
                 )
         result["stage"] = "install_profile"
     install_profile(
-        args.task, cfg, profile, run_dir,
-        domain_randomization=domain_randomization, source_spec_factory=source_factory,
+        args.task,
+        cfg,
+        profile,
+        run_dir,
+        domain_randomization=domain_randomization and not randomization_fields,
+        source_spec_factory=source_factory,
     )
+    if randomization_fields:
+        randomization.install(cfg.env, run_dir, cfg.agent.seed, randomization_fields)
     if args.operation == "evaluate-teacher":
         if args.teacher_spec is None or cfg.env.scene.num_envs != 1 or domain_randomization:
             parser.error("teacher evaluation requires a teacher spec, one environment and domain randomization off")
@@ -174,6 +225,7 @@ def execute(args, parser, configure, run_dir, domain_randomization, result):
         evaluate(cfg, profile, args.teacher_spec, run_dir, args.evaluation_steps, args.evaluation_seed)
         return
     from mjlab.scripts.train import launch_training
+
     from training.rounds import install as install_round
 
     result["stage"] = "bind_inputs"
@@ -184,10 +236,19 @@ def execute(args, parser, configure, run_dir, domain_randomization, result):
     if checkpoint_updates is not None:
         result["checkpoint_updates"] = list(checkpoint_updates)
     result["stage"] = "verify_round"
-    with install_round(args.task, cfg, profile, run_dir, args.initialization,
-                       domain_randomization=domain_randomization, reference=reference,
-                       learn_hook=getattr(binding, "learn", None), result=result,
-                       checkpoint_updates=checkpoint_updates, onnx_metadata=onnx_metadata):
+    with install_round(
+        args.task,
+        cfg,
+        profile,
+        run_dir,
+        args.initialization,
+        domain_randomization=domain_randomization,
+        reference=reference,
+        learn_hook=getattr(binding, "learn", None),
+        result=result,
+        checkpoint_updates=checkpoint_updates,
+        onnx_metadata=onnx_metadata,
+    ):
         install = getattr(binding, "install", None)
         if install is not None:
             install(cfg, profile, run_dir)
@@ -203,7 +264,11 @@ def execute(args, parser, configure, run_dir, domain_randomization, result):
     if not (run_dir / "reviews" / "stopped.json").is_file():
         result["stage"] = "export"
         final_onnx = getattr(binding, "final_onnx", None)
-        write_artifact(run_dir, profile, domain_randomization=domain_randomization,
-                       model_path=final_onnx(run_dir) if final_onnx is not None else None,
-                       onnx_metadata=onnx_metadata)
+        write_artifact(
+            run_dir,
+            profile,
+            domain_randomization=domain_randomization,
+            model_path=final_onnx(run_dir) if final_onnx is not None else None,
+            onnx_metadata=onnx_metadata,
+        )
         result["stage"] = "complete"

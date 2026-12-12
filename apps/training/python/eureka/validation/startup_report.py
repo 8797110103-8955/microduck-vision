@@ -1,54 +1,30 @@
-"""XL330 foundation round reward, reward audit, and native replay."""
+"""Audit saved Eureka rewards and compare startup policies through native replay."""
 
 import argparse
-from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import subprocess
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from statistics import median
-import subprocess
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 
-REWARD_TERMS = (
-    "supported_rise", "balance", "forward_tracking", "alternating_steps",
-    "renewed_body_contact", "action_change", "complete_walk",
-)
-
-
-def evaluate(signals, parameters):
-    feet = signals["left_sole"] + signals["right_sole"]
-    clear = 1 - signals["other_ground_contact"]
-    height = signals["height_m"]
-    tilt = signals["tilt_rad"]
-    posture = ((height - 0.065) / 0.04).clamp(0, 1) * (-(tilt / 0.45).square()).exp()
-    support = clear * (feet > 0)
-    forward = signals["forward_m_s"]
-    command = signals["command_forward_m_s"]
-    tracking = (-((forward - command) / 0.16).square()).exp() - (-(command / 0.16).square()).exp()
-    return {
-        "supported_rise": 8.0 * support * (height - signals["previous_height_m"]).clamp(-0.02, 0.02),
-        "balance": 0.45 * support * posture,
-        "forward_tracking": 2.2 * clear * posture * tracking,
-        "alternating_steps": 4.0 * posture * clear * signals["alternating_support"]
-                             * (forward / 0.12).clamp(0, 1),
-        "renewed_body_contact": -1.2 * signals["regained_support"] * signals["other_ground_contact"],
-        "action_change": -0.02 * signals["action_delta_squared"],
-        "complete_walk": parameters.get("completion_rate", 80.0) * signals["walking_complete"],
-    }
-
-
 def completed_run(round_dir):
+    from eureka.standup_program import digest
     from eureka.task import TASK_ID
     from eureka.validation.standup_review import read
-    from eureka.standup_program import digest
 
     run = read(round_dir / "run-result.json")
     updates = run["completed_updates"]
-    if (run["status"] != "finished" or run["task_id"] != TASK_ID
-            or updates < 1 or updates != run["effective"]["iterations"]
-            or read(round_dir / "data-source.json")["modelKind"] != "xl330"):
+    if (
+        run["status"] != "finished"
+        or run["task_id"] != TASK_ID
+        or updates < 1
+        or updates != run["effective"]["iterations"]
+        or read(round_dir / "data-source.json")["modelKind"] != "xl330"
+    ):
         raise ValueError("the XL330 Eureka training run did not complete")
 
     checkpoint = round_dir / "checkpoints" / f"update-{updates:03}"
@@ -59,14 +35,17 @@ def completed_run(round_dir):
 
 
 def audit_run(round_dir, *, audit_threads=None):
-    from eureka.validation.standup_review import audit_rewards
     from eureka.standup_program import round_reward
+    from eureka.validation.standup_review import audit_rewards
 
     run, checkpoint = completed_run(round_dir)
     if round_reward(round_dir).source is None:
-        raise ValueError("the foundation reward audit requires a saved Python reward program")
-    return {"updates": run["completed_updates"], "checkpoint": checkpoint,
-            "audit": audit_rewards(round_dir, audit_threads=audit_threads)}
+        raise ValueError("the startup reward audit requires a saved Python reward program")
+    return {
+        "updates": run["completed_updates"],
+        "checkpoint": checkpoint,
+        "audit": audit_rewards(round_dir, audit_threads=audit_threads),
+    }
 
 
 def verify_run(round_dir, *, audit_threads=None):
@@ -79,8 +58,10 @@ def verify_run(round_dir, *, audit_threads=None):
     for trace_path in round_dir.glob("reward-steps*.jsonl"):
         with trace_path.open(encoding="utf-8") as trace:
             header = json.loads(next(trace))
-            command_indices = [header["input_columns"].index(f"command_{axis}")
-                               for axis in ("forward_m_s", "lateral_m_s", "yaw_rate_rad_s")]
+            command_indices = [
+                header["input_columns"].index(f"command_{axis}")
+                for axis in ("forward_m_s", "lateral_m_s", "yaw_rate_rad_s")
+            ]
             for line in trace:
                 row = json.loads(line)
                 actual = [row["inputs"][i] for i in command_indices]
@@ -104,7 +85,8 @@ def summarize(rows):
     result = {}
     for (comparison, group), cases in groups.items():
         result.setdefault(comparison, {})[group] = {
-            "passed": sum(row["pass"] for row in cases), "cases": len(cases),
+            "passed": sum(row["pass"] for row in cases),
+            "cases": len(cases),
             "median_forward_m_s": median(row["mean_forward_m_s"] for row in cases),
             "median_support_switches": median(row["support_switches"] for row in cases),
             "median_abs_final_heading_deg": median(abs(row["final_heading_change_deg"]) for row in cases),
@@ -122,11 +104,11 @@ def compare_startup(args, forward, checkpoints, *, plan=None):
 
 
 def replay_startup(args, forward, checkpoints, directory, plan):
+    from eureka.standup_program import digest
     from eureka.validation.round_gate import SNAPSHOT_NAME
     from eureka.validation.standup_review import POSES, read
     from eureka.validation.startup_review import score_replay
     from training.preview_log import read_preview_log
-    from eureka.standup_program import digest
 
     run_id = read(args.round / "round.json")["runId"]
     cases = {group: list(starts) for group, starts in plan["cases"].items()} if plan else read(args.cases)
@@ -145,29 +127,46 @@ def replay_startup(args, forward, checkpoints, directory, plan):
     request = {"afterStep": 0, "rampSteps": 1, "forwardMS": forward}
     write(plans["single"], request)
     write(plans["velstand"], {**request, "walkPolicy": "velstand"})
-    policies = {key: digest((args.round / "checkpoints" / cp / "policy.onnx").read_bytes())
-                for key, cp in checkpoints.items()}
+    policies = {
+        key: digest((args.round / "checkpoints" / cp / "policy.onnx").read_bytes()) for key, cp in checkpoints.items()
+    }
     expected_fp = read(args.round / "simulation-profile.json")["profile"]["execution_fingerprint"]
     expected_starts = {case: read(args.round / "starts" / f"{case}.json") for case in starts}
-    cmd = [args.desktop.resolve(), "--config-dir", args.config.resolve(), "preview",
-           "--machine", args.machine, "--run-id", run_id, "--steps", "250"]
+    cmd = [
+        args.desktop.resolve(),
+        "--config-dir",
+        args.config.resolve(),
+        "preview",
+        "--machine",
+        args.machine,
+        "--run-id",
+        run_id,
+        "--steps",
+        "250",
+    ]
 
     def measure(job):
         comparison, group, case = job
         checkpoint = checkpoints[comparison]
         plan = plans["velstand" if comparison == "direct-velstand" else "single"]
-        native = subprocess.run([*cmd, "--checkpoint", checkpoint, "--start-id", case, "--startup-walk", plan],
-                                capture_output=True, encoding="utf-8")
+        native = subprocess.run(
+            [*cmd, "--checkpoint", checkpoint, "--start-id", case, "--startup-walk", plan],
+            capture_output=True,
+            check=False,
+            encoding="utf-8",
+        )
         if native.returncode:
             raise RuntimeError(f"{case} in {comparison}: {native.stderr.strip()}")
         log_path = Path(json.loads(native.stdout)["logPath"])
         replay = read_preview_log(log_path)
         row = score_replay(log_path, replay)
         expected = expected_starts[case]
-        if ((row["recording_id"], row["mcap_sha256"], row["segment"], row["tick"])
-                != (expected["recordingId"], expected["mcapSha256"], expected["segment"], expected["tick"])
-                or replay.records["training-fingerprint"] != expected_fp
-                or row["startup_policy_sha256"] != policies[comparison]):
+        if (
+            (row["recording_id"], row["mcap_sha256"], row["segment"], row["tick"])
+            != (expected["recordingId"], expected["mcapSha256"], expected["segment"], expected["tick"])
+            or replay.records["training-fingerprint"] != expected_fp
+            or row["startup_policy_sha256"] != policies[comparison]
+        ):
             raise ValueError(f"wrong execution contract for {comparison} {case}")
         return {**row, "group": group, "comparison": comparison}
 
@@ -184,12 +183,17 @@ def replay_startup(args, forward, checkpoints, directory, plan):
     with ThreadPoolExecutor(max_workers=args.replay_workers) as pool:
         results = list(pool.map(measure_case, jobs))
     rows = [row for row in results if "error" not in row]
-    if (len({r["execution_fingerprint"] for r in rows}) > 1
-            or ("direct-velstand" in checkpoints
-                and len({r["walking_policy_sha256"] for r in rows if r["comparison"] == "direct-velstand"}) != 1)):
+    if len({r["execution_fingerprint"] for r in rows}) > 1 or (
+        "direct-velstand" in checkpoints
+        and len({r["walking_policy_sha256"] for r in rows if r["comparison"] == "direct-velstand"}) != 1
+    ):
         raise ValueError("native startup comparisons used inconsistent profiles or walking policies")
-    return {"run_id": run_id, "groups": summarize(rows), "replays": rows,
-            "replay_errors": [row for row in results if "error" in row]}
+    return {
+        "run_id": run_id,
+        "groups": summarize(rows),
+        "replays": rows,
+        "replay_errors": [row for row in results if "error" in row],
+    }
 
 
 def verify_holdout(round_dir, plan, diagnostic_plan):
@@ -199,26 +203,28 @@ def verify_holdout(round_dir, plan, diagnostic_plan):
         raise ValueError("acceptance and diagnostic plans must belong to the same logical round")
     if plan["expectations"].get("groups", {}) != diagnostic_plan["expectations"].get("groups", {}):
         raise ValueError("acceptance must use the diagnostic plan's behavior limits")
-    if plan["expectations"]["minimum_pass_fraction"] < 0.9 or any(
-        len(cases) < 20 for cases in plan["cases"].values()
-    ):
+    if plan["expectations"]["minimum_pass_fraction"] < 0.9 or any(len(cases) < 20 for cases in plan["cases"].values()):
         raise ValueError("acceptance requires at least 20 starts per group and a 90% passing threshold")
     source = read(round_dir / "data-source.json")
     training = training_recordings(round_dir, source)
-    diagnostic = {(case["recording_id"], case["mcap_sha256"])
-                  for cases in diagnostic_plan["cases"].values() for case in cases.values()}
+    diagnostic = {
+        (case["recording_id"], case["mcap_sha256"])
+        for cases in diagnostic_plan["cases"].values()
+        for case in cases.values()
+    }
     used_recordings, used_digests = map(set, zip(*(training | diagnostic), strict=True))
     holdout = [case for cases in plan["cases"].values() for case in cases.values()]
     if len({(case["mcap_sha256"], case["segment"], case["tick"]) for case in holdout}) != len(holdout):
         raise ValueError("acceptance requires distinct recorded frames")
     for cases in plan["cases"].values():
-        if any(case["recording_id"] in used_recordings or case["mcap_sha256"] in used_digests
-               for case in cases.values()):
+        if any(
+            case["recording_id"] in used_recordings or case["mcap_sha256"] in used_digests for case in cases.values()
+        ):
             raise ValueError("acceptance recordings must be held out from training and diagnostic scoring")
     # The plan has already been matched against the published recorded-start files.
-    middle_recordings(round_dir, source, [
-        {"id": case, "origin": "recorded"} for case in plan["cases"]["middle"]
-    ], "acceptance")
+    middle_recordings(
+        round_dir, source, [{"id": case, "origin": "recorded"} for case in plan["cases"]["middle"]], "acceptance"
+    )
 
 
 def verify_replication(path, run_id, checkpoint, policy, reward, plan):
@@ -231,20 +237,27 @@ def verify_replication(path, run_id, checkpoint, policy, reward, plan):
     result = summarize_ppo([Path(run["directory"]) for run in recorded["runs"]], plan, recorded["seeds"])
     if result != recorded or not result["complete"] or result["reward_sha256"] != reward:
         raise ValueError("replication evidence is incomplete or does not match the archived report and reward")
-    if not any(run["run_id"] == run_id and any(
-        point["checkpoint"] == checkpoint and point["policy_sha256"] == policy for point in run["points"]
-    ) for run in result["runs"]):
+    if not any(
+        run["run_id"] == run_id
+        and any(point["checkpoint"] == checkpoint and point["policy_sha256"] == policy for point in run["points"])
+        for run in result["runs"]
+    ):
         raise ValueError("the chosen checkpoint is not part of the five-run replication evidence")
 
 
 def checkpoint_report(args):
+    from eureka.standup_program import round_reward
     from eureka.task import TASK_ID
     from eureka.validation.round_gate import (
-        checkpoint_identity, ppo_reviews, save, summarize as grade, verified_checkpoint_rows,
-        verify_attempt_cases, verify_plan,
+        checkpoint_identity,
+        ppo_reviews,
+        save,
+        verified_checkpoint_rows,
+        verify_attempt_cases,
+        verify_plan,
     )
+    from eureka.validation.round_gate import summarize as grade
     from eureka.validation.standup_review import audit_rewards, near, read
-    from eureka.standup_program import round_reward
 
     plan = verify_plan(args.plan.resolve())
     run_id = read(args.round / "round.json")["runId"]
@@ -261,9 +274,13 @@ def checkpoint_report(args):
     if not near([reward["startup_forward_m_s"]], [forward]):
         raise ValueError("scoring command differs from the training command")
     if args.acceptance:
-        if (args.expected_onnx_sha256 != policy or args.diagnostic_plan is None
-                or args.replication_report is None
-                or actual["status"] != "finished" or updates == 0):
+        if (
+            args.expected_onnx_sha256 != policy
+            or args.diagnostic_plan is None
+            or args.replication_report is None
+            or actual["status"] != "finished"
+            or updates == 0
+        ):
             raise ValueError("acceptance requires a locked trained ONNX, its diagnostic plan and replication report")
         diagnostic_plan = verify_plan(args.diagnostic_plan.resolve())
         verify_holdout(args.round, plan, diagnostic_plan)
@@ -287,24 +304,38 @@ def checkpoint_report(args):
     step_offset = actual.get("rollout_step_offset", 0)
     if updates:
         try:
-            audit = audit_rewards(args.round, first_step=step_offset + previous * steps_per_env + 1,
-                                  last_step=step_offset + updates * steps_per_env, include_rows=False,
-                                  audit_threads=args.audit_threads)
+            audit = audit_rewards(
+                args.round,
+                first_step=step_offset + previous * steps_per_env + 1,
+                last_step=step_offset + updates * steps_per_env,
+                include_rows=False,
+                audit_threads=args.audit_threads,
+            )
             if audit["first_mismatch"] is not None:
                 audit_error = "reward trace diverged from archived reward code"
         except (OSError, KeyError, ValueError) as error:
             audit_error = str(error)
     result = {
-        "event": "eureka_checkpoint_result", "run_id": run_id,
-        "round": plan["round"], "expectations": plan["expectations"],
-        "stage": "acceptance" if args.acceptance else "diagnostic", "plan_sha256": plan["sha256"],
-        "checkpoint": args.checkpoint, "update": updates, "policy_sha256": policy,
-        "seed": actual["effective"]["seed"], "reward": reward,
+        "event": "eureka_checkpoint_result",
+        "run_id": run_id,
+        "round": plan["round"],
+        "expectations": plan["expectations"],
+        "stage": "acceptance" if args.acceptance else "diagnostic",
+        "plan_sha256": plan["sha256"],
+        "checkpoint": args.checkpoint,
+        "update": updates,
+        "policy_sha256": policy,
+        "seed": actual["effective"]["seed"],
+        "reward": reward,
         "environment_steps": metadata.get("environment_steps", updates * steps_per_env * actual["actual_envs"]),
-        "training_status": actual["status"], "reward_audit": audit, "reward_error": audit_error,
+        "training_status": actual["status"],
+        "reward_audit": audit,
+        "reward_error": audit_error,
         "reset_counts_files": [path.name for path in sorted(args.round.glob("reset-counts*.json"))],
         "status": "complete" if complete and audit_error is None else "incomplete",
-        "replays": [{**row, "comparison": "trained"} for row in rows], "replay_errors": errors, **scores,
+        "replays": [{**row, "comparison": "trained"} for row in rows],
+        "replay_errors": errors,
+        **scores,
     }
     folder = ppo_reviews(args.round, result["stage"]) / plan["sha256"]
     folder.mkdir(parents=True, exist_ok=True)
@@ -321,9 +352,19 @@ def checkpoint_report(args):
             output.close()
             temporary.unlink(missing_ok=True)
     if args.register_acceptance and result["status"] == "complete" and result["outcome"] == "passed":
-        record = {key: result[key] for key in (
-            "round", "plan_sha256", "run_id", "checkpoint", "policy_sha256", "stage", "status", "outcome",
-        )}
+        record = {
+            key: result[key]
+            for key in (
+                "round",
+                "plan_sha256",
+                "run_id",
+                "checkpoint",
+                "policy_sha256",
+                "stage",
+                "status",
+                "outcome",
+            )
+        }
         registered = folder / f"registered-{args.checkpoint}.json"
         save(registered, result)
         record["report"] = str(registered.resolve())
@@ -331,14 +372,16 @@ def checkpoint_report(args):
         record["acceptance_plan_sha256"] = plan["sha256"]
         for path, plan_sha256 in ((args.plan, plan["sha256"]), (args.diagnostic_plan, diagnostic_plan["sha256"])):
             ledger = path.resolve().parent
-            save(ledger / "attempts" / f"{run_id}-{args.checkpoint}-acceptance.json",
-                 {**record, "plan_sha256": plan_sha256})
+            save(
+                ledger / "attempts" / f"{run_id}-{args.checkpoint}-acceptance.json",
+                {**record, "plan_sha256": plan_sha256},
+            )
     return result
 
 
 def warm_start_evidence(round_dir, preflight_report):
-    from eureka.validation.standup_review import read
     from eureka.standup_program import digest
+    from eureka.validation.standup_review import read
 
     teacher = read(round_dir / "startup-actor-transfer.json")
     if digest((round_dir / "startup-actor.onnx").read_bytes()) != teacher["onnx_sha256"]:
@@ -346,8 +389,11 @@ def warm_start_evidence(round_dir, preflight_report):
     initial = digest((round_dir / "checkpoints/update-000/policy.onnx").read_bytes())
     if preflight_report is not None:
         preflight = read(preflight_report)
-        if (not preflight["initial_pass"] or preflight["teacher"]["onnx_sha256"] != teacher["onnx_sha256"]
-                or preflight["initial_onnx_sha256"] != initial):
+        if (
+            not preflight["initial_pass"]
+            or preflight["teacher"]["onnx_sha256"] != teacher["onnx_sha256"]
+            or preflight["initial_onnx_sha256"] != initial
+        ):
             raise ValueError("training did not start from the verified preflight actor")
     return {"initial_onnx_sha256": initial, "teacher": teacher}
 
@@ -366,16 +412,25 @@ def review(args):
         run, final, reward, audit = verify_run(args.round, audit_threads=args.audit_threads)
         checkpoints = {"direct-velstand": final, "initial": "update-000", "trained": final}
 
-    warm_start = (warm_start_evidence(args.round, args.preflight_report)
-                  if args.command == "preflight" or args.preflight_report is not None else None)
+    warm_start = (
+        warm_start_evidence(args.round, args.preflight_report)
+        if args.command == "preflight" or args.preflight_report is not None
+        else None
+    )
     result = compare_startup(args, reward["startup_forward_m_s"], checkpoints)
     if warm_start is not None:
         teacher_digest = warm_start["teacher"]["onnx_sha256"]
-        if any(row["walking_policy_sha256"] != teacher_digest for row in result["replays"]
-               if row["comparison"] == "direct-velstand"):
+        if any(
+            row["walking_policy_sha256"] != teacher_digest
+            for row in result["replays"]
+            if row["comparison"] == "direct-velstand"
+        ):
             raise ValueError("native VelStand baseline differs from the imported actor source")
-        initial_pass = all(group["passed"] == group["cases"]
-                           for name in ("direct-velstand", "initial") for group in result["groups"][name].values())
+        initial_pass = all(
+            group["passed"] == group["cases"]
+            for name in ("direct-velstand", "initial")
+            for group in result["groups"][name].values()
+        )
         result.update(initial_pass=initial_pass, **warm_start)
     return {**result, "actual": run, "reward_audit": audit}
 
@@ -385,8 +440,12 @@ def main():
     from eureka.validation.standup_review import add_audit_threads, positive_count
 
     def add_replay_workers(parser):
-        parser.add_argument("--replay-workers", type=positive_count, default=os.cpu_count() or 1,
-                            help="maximum concurrent native replays (default: logical CPU count)")
+        parser.add_argument(
+            "--replay-workers",
+            type=positive_count,
+            default=os.cpu_count() or 1,
+            help="maximum concurrent native replays (default: logical CPU count)",
+        )
 
     parser = argparse.ArgumentParser(description=__doc__)
     operations = parser.add_subparsers(dest="command", required=True)
@@ -404,8 +463,11 @@ def main():
     checkpoint.add_argument("--machine")
     checkpoint.add_argument("--acceptance", action="store_true")
     checkpoint.add_argument("--expected-onnx-sha256")
-    checkpoint.add_argument("--register-acceptance", action="store_true",
-                            help="register a passing holdout after explicitly selecting this policy")
+    checkpoint.add_argument(
+        "--register-acceptance",
+        action="store_true",
+        help="register a passing holdout after explicitly selecting this policy",
+    )
     for name in ("preflight", "review"):
         replay = operations.add_parser(name)
         add_replay_workers(replay)

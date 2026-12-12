@@ -104,6 +104,8 @@ struct DesktopPolicyContract {
     body_source_hash: String,
     onnx_sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    model_kind: Option<ModelKindKey>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     robot_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     home: Option<[f64; NUM_JOINTS]>,
@@ -310,6 +312,12 @@ impl PublishedPolicy {
         let id = format!("{ID_PREFIX}{}", self.entry.id);
         let mut source = serde_json::to_value(&origin).map_err(|error| error.to_string())?;
         source["id"] = id.clone().into();
+        if let Some(task) = self.entry.training.task_id {
+            source["task"] = task.into();
+        }
+        if let Some(model) = desktop.model_kind {
+            source["model_kind"] = json!(model);
+        }
         let descriptor = PolicyDescriptor {
             id,
             body_id: policy.body_id.unwrap_or(identity.id),
@@ -409,19 +417,20 @@ pub(super) fn publish(
     let file = published_model_name(name)?;
     let bytes = fs::read(&selection.path).map_err(|error| error.to_string())?;
     let training = selection.training.ok_or("候选策略缺少合同")?;
-    if training.requires_recorded_start() {
-        return Err("该起立策略需要从录制初态回放".into());
-    }
+    let recorded_preview = training.requires_recorded_start();
     if format!("{:x}", Sha256::digest(&bytes)) != training.sha256 {
         return Err("ONNX 摘要无效".into());
     }
     crate::runtime::policy::inference::validate_candidate(&bytes, &training.spec)?;
     let id = format!("published-{}", uuid::Uuid::new_v4());
     let descriptor = selection.descriptor;
-    let motor = servo_model.or_else(|| match training.source["model_kind"].as_str() {
-        Some("xl330") => Some(ServoModelKey::Xl330),
-        Some("hd1910" | "hd1910-compatible") => Some(ServoModelKey::Hd1910),
-        _ => None,
+    let model_kind: Option<ModelKindKey> =
+        serde_json::from_value(training.source["model_kind"].clone()).ok();
+    let motor = servo_model.or_else(|| {
+        model_kind.map(|model| match model {
+            ModelKindKey::Xl330 => ServoModelKey::Xl330,
+            ModelKindKey::Hd1910 | ModelKindKey::Hd1910Compatible => ServoModelKey::Hd1910,
+        })
     });
     let servos = motor.map(|motor| match motor {
         ServoModelKey::Xl330 => "xl330".into(),
@@ -454,8 +463,8 @@ pub(super) fn publish(
                 name: Some(name.to_owned()),
                 file,
                 kind: Some("perpetual".into()),
-                slot: Some("walk".into()),
-                entry_pose: Some("standing".into()),
+                slot: (selection.command.is_some() || !recorded_preview).then(|| "walk".into()),
+                entry_pose: (!recorded_preview).then(|| "standing".into()),
                 action_scale: descriptor
                     .action_scale
                     .filter(|scale| *scale != PolicyConfig::default().action_scale),
@@ -466,6 +475,7 @@ pub(super) fn publish(
             microduck_vision: DesktopPolicyContract {
                 body_source_hash: body.source_hash(),
                 onnx_sha256: training.sha256,
+                model_kind,
                 robot_sha256,
                 home,
                 input_batch: training.spec.input.batch_symbol(),
@@ -844,11 +854,13 @@ impl RlContract {
         let backlash = self.robot_xml == BACKLASH_ROBOT;
         if self.robot_xml == GROUND_ROBOT
             && (!matches!(self.model_kind, ModelKindKey::Hd1910 | ModelKindKey::Hd1910Compatible)
-                || self.domain_randomization
+                || (self.domain_randomization
+                    && ![super::rounds::EUREKA_TASK, microduck_training::deepmimic::TASK_ID]
+                        .contains(&self.task_id.as_str()))
                 || self.encoder_through_backlash != Some(false)
                 || self.joint_velocity_delay_ticks != Some(1))
         {
-            return Err("非回差地面模型需要 HD1910 训练配置、无域随机化和单步速度延迟".into());
+            return Err("非回差地面模型需要受支持的 HD1910 训练配置和单步速度延迟".into());
         }
         if (self.control_s - 0.02).abs() > 1e-9
             || self.task_id.trim().is_empty()
@@ -1129,6 +1141,7 @@ mod tests {
                 microduck_vision: DesktopPolicyContract {
                     body_source_hash: body.source_hash(),
                     onnx_sha256: format!("{:x}", Sha256::digest(model)),
+                    model_kind: None,
                     robot_sha256: Some(format!("{:x}", Sha256::digest(robot))),
                     home: None,
                     input_batch: None,
@@ -1245,7 +1258,9 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), initial);
 
         let mut next = manifest("next", "Another round", model);
+        next.policies[0].training.task_id = Some(super::super::rounds::EUREKA_TASK.into());
         next.policies[0].training.training_policy_name = Some("Another run".into());
+        next.policies[0].microduck_vision.model_kind = Some(ModelKindKey::Xl330);
         let added = append_publication(&root, "bundle", next, &body, model).unwrap();
         assert_eq!(added.id, "training:next");
         let result: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -1265,6 +1280,9 @@ mod tests {
         assert_eq!(catalog::list(Some(&config)).unwrap().len(), 2);
         let loaded = catalog::resolve_training_policy(Some(&config), &added.id).unwrap();
         assert!(loaded.path.ends_with("bundle/Another round.onnx"));
+        let training = loaded.training.unwrap();
+        assert!(training.requires_recorded_start());
+        assert_eq!(training.source["model_kind"], "xl330");
         let [target]: [PublicationTarget; 1] = publication_targets(&root).try_into().ok().unwrap();
         assert_eq!(target.id, "bundle");
         assert_eq!(target.name, "Original");

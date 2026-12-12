@@ -2,7 +2,6 @@
 
 from eureka.walk_progress import MIN_FORWARD_M_S
 
-
 RISING, STEPPING, WALKING = range(3)
 
 
@@ -60,8 +59,15 @@ class StartupPhase:
 
         rising = self.phase == RISING
         clear_history = rising | first
-        for field in (self.foot, self.foot_steps, self.confirmed_foot, self.switches,
-                      self.last_switch, self.slow_steps, self.speed_samples):
+        for field in (
+            self.foot,
+            self.foot_steps,
+            self.confirmed_foot,
+            self.switches,
+            self.last_switch,
+            self.slow_steps,
+            self.speed_samples,
+        ):
             field.masked_fill_(clear_history, 0)
         self.speed_history.masked_fill_(clear_history[:, None], 0)
         speed_slot = ((step - 1) % self.speed_window)[:, None]

@@ -7,14 +7,10 @@ use std::{
 };
 
 use clap::{Args, Parser, Subcommand};
-use microduck_training::deepmimic::TrainingOptions;
-use serde::{Serialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
 
 use crate::{
-    training::{
-        preview,
-        process::{self, HeadlessPlan},
-    },
+    training::{preview, process},
     types::{Initialization, InitializationMode, TrainingPreviewInput, TrainingStartInput},
 };
 
@@ -89,26 +85,11 @@ struct TrainArgs {
     /// Virtual machine ID from machines.toml.
     #[arg(long)]
     machine: String,
-    /// ID of the recording clip used as the DeepMimic reference.
-    #[arg(long, required_unless_present_any = ["recording", "eureka_source"], conflicts_with = "recording")]
-    clip: Option<String>,
-    /// ID of a complete recording. Python chooses a usable reference interval.
+    /// Registered Python training task ID.
     #[arg(long)]
-    recording: Option<String>,
-    /// Run Eureka with a Python data provider.
-    #[arg(long, conflicts_with_all = ["clip", "recording", "baseline", "plan", "teacher_onnx"])]
-    eureka_source: Option<PathBuf>,
+    task: String,
     #[arg(long)]
     experiment_id: Option<String>,
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
-    num_envs: Option<u32>,
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
-    iterations: Option<u32>,
-    #[arg(long, value_parser = clap::value_parser!(u32).range(..=2147483647))]
-    seed: Option<u32>,
-    /// Run the PPO baseline.
-    #[arg(long)]
-    baseline: bool,
     #[arg(long, requires = "checkpoint")]
     parent_run_id: Option<String>,
     #[arg(long, requires = "parent_run_id")]
@@ -118,46 +99,13 @@ struct TrainArgs {
     mode: Option<String>,
     #[arg(long, requires = "mode")]
     reset_normalization: bool,
-    /// Read an existing walking plan JSON.
-    #[arg(long, conflicts_with_all = ["baseline", "teacher_onnx"])]
-    plan: Option<PathBuf>,
-    #[command(flatten)]
-    walking: WalkingArgs,
-}
-
-#[derive(Args, Serialize)]
-struct WalkingArgs {
-    /// Teacher ONNX recorded in the motion bundle. Enables the walking plan.
-    #[arg(long, conflicts_with = "baseline")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    teacher_onnx: Option<PathBuf>,
-    #[arg(long, requires = "teacher_onnx", value_parser = |arg: &str| parse_bounded(arg, 0.001))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    learning_rate: Option<f64>,
-    #[arg(long, requires = "teacher_onnx", value_parser = |arg: &str| parse_bounded(arg, 1.0))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    exploration_std: Option<f64>,
-    #[arg(long, requires = "teacher_onnx", value_parser = |arg: &str| parse_bounded(arg, 5.0))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    forward_weight: Option<f64>,
-    /// Wait for a decision at each review point.
-    #[arg(long, requires = "teacher_onnx")]
-    hold_reviews: bool,
-}
-
-fn parse_bounded(argument: &str, max: f64) -> Result<f64, String> {
-    let value = argument.parse::<f64>().map_err(|error| error.to_string())?;
-    if 0.0 < value && value <= max {
-        Ok(value)
-    } else {
-        Err(format!(
-            "expected a number greater than 0 and at most {max}"
-        ))
-    }
+    /// Python training options after `--`. Use `tasks --task TASK` to list them.
+    #[arg(last = true)]
+    task_args: Vec<String>,
 }
 
 impl TrainArgs {
-    fn into_request(self) -> Result<(TrainingStartInput, Option<HeadlessPlan>), String> {
+    fn into_request(self) -> Result<TrainingStartInput, String> {
         let mode = if self.mode.as_deref() == Some("adapt") {
             InitializationMode::Adapt
         } else {
@@ -175,65 +123,19 @@ impl TrainArgs {
                     checkpoint,
                     reset_normalization: self.reset_normalization,
                 });
-        if let Some(source) = self.eureka_source {
-            let source = source.to_str().ok_or("Eureka provider path is not valid Unicode")?;
-            let mut args = microduck_training::launch::task_arguments(
-                crate::training::rounds::EUREKA_TASK,
-                ["--eureka-source".into(), source.into()],
-            );
-            for (flag, value) in [("--seed", self.seed), ("--num-envs", self.num_envs), ("--iterations", self.iterations)] {
-                if let Some(value) = value {
-                    args.extend([flag.into(), value.to_string()]);
-                }
-            }
-            return Ok((TrainingStartInput {
-                initialization,
-                replace_existing_experiment: false,
-                program: "uv".into(),
-                args,
-                virtual_machine_id: self.machine,
-                policy_id: None,
-                experiment_id: self.experiment_id,
-                recipe: "eureka".into(),
-                teacher_motion_provenance: format!("python-source:{source}"),
-                dataset_path: None,
-                deepmimic: None,
-            }, None));
-        }
-        let options = TrainingOptions {
-            clip_id: self.clip,
-            recording_id: self.recording,
-            num_envs: self.num_envs,
-            iterations: self.iterations,
-            seed: self.seed,
-            baseline: self.baseline,
-        };
-        options.validate()?;
-        let input = TrainingStartInput {
+        let args = microduck_training::launch::task_arguments(&self.task, self.task_args);
+        Ok(TrainingStartInput {
             initialization,
             replace_existing_experiment: false,
             program: "uv".into(),
-            args: Vec::new(),
+            args,
             virtual_machine_id: self.machine,
             policy_id: None,
             experiment_id: self.experiment_id,
-            recipe: options.method().into(),
+            recipe: self.task,
             teacher_motion_provenance: String::new(),
             dataset_path: None,
-            deepmimic: Some(options),
-        };
-        let mut walking = self.walking;
-        let plan = if let Some(path) = self.plan {
-            Some(HeadlessPlan::File(existing_path(&path)?))
-        } else if let Some(path) = &walking.teacher_onnx {
-            walking.teacher_onnx = Some(existing_path(path)?);
-            Some(HeadlessPlan::Inline(
-                serde_json::to_value(walking).map_err(|error| error.to_string())?,
-            ))
-        } else {
-            None
-        };
-        Ok((input, plan))
+        })
     }
 }
 
@@ -279,10 +181,7 @@ fn run_flags(cli: Cli) -> Result<(), String> {
             println!("{output}");
             Ok(())
         }
-        Command::Train(args) => {
-            let (input, plan) = args.into_request()?;
-            process::run_cli(&config, input, plan)
-        }
+        Command::Train(args) => process::run_cli(&config, args.into_request()?),
         Command::Preview {
             machine,
             run_id,
@@ -310,18 +209,14 @@ fn run_flags(cli: Cli) -> Result<(), String> {
 
 fn run_json(args: &[OsString]) -> Result<(), String> {
     match args {
-        [command, config, request, plan @ ..] if command == "--training-run" && plan.len() <= 1 => {
-            let plan = plan
-                .first()
-                .map(|path| existing_path(Path::new(path)).map(HeadlessPlan::File))
-                .transpose()?;
-            process::run_cli(Path::new(config), read_request(Path::new(request))?, plan)
+        [command, config, request] if command == "--training-run" => {
+            process::run_cli(Path::new(config), read_request(Path::new(request))?)
         }
         [command, config, request] if command == "--training-preview" => {
             preview::run_cli(Path::new(config), &read_request(Path::new(request))?)
         }
         [command, ..] if command == "--training-run" => {
-            Err("usage: --training-run <config-dir> <request.json> [plan.json]".into())
+            Err("usage: --training-run <config-dir> <request.json>".into())
         }
         _ => Err("usage: --training-preview <config-dir> <request.json>".into()),
     }
@@ -330,11 +225,6 @@ fn run_json(args: &[OsString]) -> Result<(), String> {
 fn read_request<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
     let file = File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
     serde_json::from_reader(file).map_err(|error| format!("{}: {error}", path.display()))
-}
-
-fn existing_path(path: &Path) -> Result<PathBuf, String> {
-    path.canonicalize()
-        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn default_config_directory() -> Option<PathBuf> {
@@ -357,5 +247,26 @@ fn attach_console() {
         if GetStdHandle(STD_OUTPUT_HANDLE).is_null() && GetStdHandle(STD_ERROR_HANDLE).is_null() {
             AttachConsole(ATTACH_PARENT_PROCESS);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn train_passes_task_arguments_to_python_verbatim() {
+        let cli = Cli::try_parse_from([
+            "train", "--machine", "test-machine", "--task", "test-task", "--",
+            "--seed=0", "--iterations", "bad value", "--eureka-source", "training/my source.py",
+        ])
+        .unwrap();
+        let Command::Train(train) = cli.command else {
+            panic!("expected train")
+        };
+        assert_eq!(train.into_request().unwrap().args, [
+            "run", "train", "test-task", "--seed=0", "--iterations", "bad value",
+            "--eureka-source", "training/my source.py",
+        ]);
     }
 }

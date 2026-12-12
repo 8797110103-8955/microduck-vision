@@ -21,7 +21,8 @@ class TrainingPreview(RecorderTerm):
         self._joint_indices = [self._robot.joint_names.index(name) for name in driven]
         self._passive_indices = (
             [self._robot.joint_names.index(f"passive_{name}_backlash") for name in driven]
-            if cfg.params["encoder_through_backlash"] else []
+            if cfg.params["encoder_through_backlash"]
+            else []
         )
         self._body_indices = [self._robot.body_names.index(name) for name in cfg.params["body_names"]]
 
@@ -45,7 +46,7 @@ class TrainingPreview(RecorderTerm):
             return
         count = len(self._joint_indices)
         angles = iter(values[:count])
-        bodies = [values[index:index + 7] for index in range(count, len(values), 7)]
+        bodies = [values[index : index + 7] for index in range(count, len(values), 7)]
         payload = {
             **self._metadata,
             "sequence": self._env.common_step_counter,

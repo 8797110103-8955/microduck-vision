@@ -14,7 +14,6 @@ from eureka.validation.startup_review import heading, native_pose
 from eureka.walk_progress import MAX_TILT_RAD, MIN_HEIGHT_M
 from training.preview_log import read_scored_preview
 
-
 CONTROL_DT = 0.02
 REPLAY_STEPS = 250
 
@@ -59,8 +58,9 @@ def rise_metrics(case):
         previous_nonfoot = nonfoot
 
         supported = height >= MIN_HEIGHT_M and tilt <= math.degrees(MAX_TILT_RAD) and (left or right) and not nonfoot
-        state = phase.observe(torch.tensor([index]), torch.tensor([supported]),
-                              torch.tensor([left]), torch.tensor([right]), zero_speed)
+        state = phase.observe(
+            torch.tensor([index]), torch.tensor([supported]), torch.tensor([left]), torch.tensor([right]), zero_speed
+        )
         if state.item() == STEPPING:
             ready_at = index * CONTROL_DT
             ready_heading = yaw
@@ -93,13 +93,25 @@ def review(path):
         groups.setdefault(case["group"], []).append(metrics)
     summary = {}
     for group, rows in groups.items():
-        summary[group] = {"cases": len(rows), "reached_gate": sum(row["ready_at_s"] is not None for row in rows)}
+        metric_summary = {}
         for metric in rows[0]:
             values = [row[metric] for row in rows if row[metric] is not None]
-            summary[group][metric] = {"observed": len(values), "median": median(values) if values else None,
-                                      "max": max(values, default=None)}
-    return {"checkpoint": report["checkpoint"], "policy_sha256": report["policy_sha256"],
-            "groups": summary, "cases": cases}
+            metric_summary[metric] = {
+                "observed": len(values),
+                "median": median(values) if values else None,
+                "max": max(values, default=None),
+            }
+        summary[group] = {
+            "cases": len(rows),
+            "reached_gate": sum(row["ready_at_s"] is not None for row in rows),
+            **metric_summary,
+        }
+    return {
+        "checkpoint": report["checkpoint"],
+        "policy_sha256": report["policy_sha256"],
+        "groups": summary,
+        "cases": cases,
+    }
 
 
 def main():

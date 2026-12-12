@@ -1,20 +1,20 @@
 """Freeze startup expectations and record each attempt against those expectations."""
 
 import argparse
-from collections import Counter
 import json
 import math
 import os
-from pathlib import Path
 import re
+from collections import Counter
+from pathlib import Path
 from statistics import median
 from tempfile import NamedTemporaryFile
+from typing import TypedDict
 
 from eureka.standup_program import digest
 
 from .standup_review import POSES, near, read
 from .startup_review import score_checkpoint
-
 
 PLAN_NAME = "plan.json"
 SNAPSHOT_NAME = "startup-gate.json"
@@ -83,11 +83,17 @@ def allow_round(ledger, number):
     digest_before = verify_plan(prior)["sha256"]
     for path in sorted((prior.parent / "attempts").glob("*.json")):
         result = read(path)
-        if (result["round"] == number - 1 and result["plan_sha256"] == digest_before
-                and result.get("stage") == "acceptance" and result.get("status") == "complete"
-                and result["outcome"] == "passed"):
+        if (
+            result["round"] == number - 1
+            and result["plan_sha256"] == digest_before
+            and result.get("stage") == "acceptance"
+            and result.get("status") == "complete"
+            and result["outcome"] == "passed"
+        ):
             return
-    raise ValueError(f"round {number - 1:03} has no registered passing acceptance; retry that round before starting {number:03}")
+    raise ValueError(
+        f"round {number - 1:03} has no registered passing acceptance; retry that round before starting {number:03}"
+    )
 
 
 def frozen_cases(path, source):
@@ -95,8 +101,10 @@ def frozen_cases(path, source):
     if set(cases) != set(POSES) or any(not isinstance(cases[group], list) or not cases[group] for group in POSES):
         raise ValueError("round expectations require all four initial-pose groups")
     ids = [case for group in POSES for case in cases[group]]
-    if any(not isinstance(case, str) or re.fullmatch(r"[a-zA-Z0-9_.-]+", case) is None
-           or case in (".", "..") for case in ids) or len(set(ids)) != len(ids):
+    if any(
+        not isinstance(case, str) or re.fullmatch(r"[a-zA-Z0-9_.-]+", case) is None or case in (".", "..")
+        for case in ids
+    ) or len(set(ids)) != len(ids):
         raise ValueError("round expectations require distinct recorded start IDs")
     result = {}
     for group, starts in cases.items():
@@ -108,8 +116,12 @@ def frozen_cases(path, source):
 
 def recording(source, case):
     state = read(source / "starts" / f"{case}.json")
-    return {"recording_id": state["recordingId"], "mcap_sha256": state["mcapSha256"],
-            "segment": state["segment"], "tick": state["tick"]}
+    return {
+        "recording_id": state["recordingId"],
+        "mcap_sha256": state["mcapSha256"],
+        "segment": state["segment"],
+        "tick": state["tick"],
+    }
 
 
 def verify_attempt_cases(round_dir, plan):
@@ -126,9 +138,15 @@ def check_limits(criteria):
     if not isinstance(criteria, dict) or not required <= criteria.keys() <= required | {"groups"}:
         raise ValueError("expectations require minimum_pass_fraction, forward_m_s and ramp_steps")
     fraction, forward, ramp = (criteria[name] for name in ("minimum_pass_fraction", "forward_m_s", "ramp_steps"))
-    if (type(fraction) not in (float, int) or not 0 < fraction <= 1
-            or type(forward) not in (float, int) or not math.isfinite(forward) or forward <= 0
-            or type(ramp) is not int or ramp != 1):
+    if (
+        type(fraction) not in (float, int)
+        or not 0 < fraction <= 1
+        or type(forward) not in (float, int)
+        or not math.isfinite(forward)
+        or forward <= 0
+        or type(ramp) is not int
+        or ramp != 1
+    ):
         raise ValueError("invalid passing fraction or direct-start command in expectations (ramp_steps must be 1)")
     groups = criteria.get("groups", {})
     if not isinstance(groups, dict) or not set(groups) <= set(POSES):
@@ -160,8 +178,11 @@ def load_for_attempt(path, forward):
     path = path.resolve()
     plan = verify_plan(path)
     allow_round(path.parent.parent, plan["round"])
-    if (forward is None or not near([plan["expectations"]["forward_m_s"]], [forward])
-            or plan["expectations"]["ramp_steps"] != 1):
+    if (
+        forward is None
+        or not near([plan["expectations"]["forward_m_s"]], [forward])
+        or plan["expectations"]["ramp_steps"] != 1
+    ):
         raise ValueError("training startup command differs from the frozen round plan")
     return {"plan_path": str(path), "plan": plan}
 
@@ -179,7 +200,24 @@ def conditions(row, limits):
     return reasons
 
 
-def ratio(passed, total):
+class _Ratio(TypedDict):
+    passed: int
+    total: int
+    fraction: float | None
+
+
+class _GroupSummary(TypedDict):
+    walking: _Ratio
+    expectations_met: _Ratio | None
+    median_abs_final_heading_deg: float | None
+    median_last_nonfoot_contact_step: float | None
+    median_forward_m_s: float | None
+    median_support_switches: float | None
+    failure_counts: dict[str, int]
+    failed_cases: dict[str, list[str]]
+
+
+def ratio(passed: int, total: int) -> _Ratio:
     return {"passed": passed, "total": total, "fraction": passed / total if total else None}
 
 
@@ -191,16 +229,18 @@ def summarize(rows, plan=None):
             raise ValueError(f"unexpected or duplicate candidate replay: {group}/{case}")
         grouped[group][case] = row
     criteria = plan["expectations"] if plan else None
-    groups = {}
+    groups: dict[str, _GroupSummary] = {}
     for group, observed in grouped.items():
         expected = plan["cases"][group] if plan else observed
         if observed.keys() - expected.keys():
             raise ValueError(f"{group} contains replays outside the frozen case list")
         if criteria:
             for case, row in observed.items():
-                if (any(row[key] != value for key, value in expected[case].items())
-                        or not near([row["command_m_s"]], [criteria["forward_m_s"]])
-                        or row["ramp_steps"] != criteria["ramp_steps"]):
+                if (
+                    any(row[key] != value for key, value in expected[case].items())
+                    or not near([row["command_m_s"]], [criteria["forward_m_s"]])
+                    or row["ramp_steps"] != criteria["ramp_steps"]
+                ):
                     raise ValueError(f"replay inputs differ from the frozen round plan for {case}")
         limits = criteria.get("groups", {}).get(group, {}) if criteria else {}
         failures = {case: conditions(row, limits) for case, row in observed.items()}
@@ -208,9 +248,15 @@ def summarize(rows, plan=None):
         values = list(observed.values())
         groups[group] = {
             "walking": ratio(sum(row["pass"] for row in values), len(expected)),
-            "expectations_met": ratio(sum(not failed for failed in failures.values()), len(expected)) if criteria else None,
-            "median_abs_final_heading_deg": median(abs(row["final_heading_change_deg"]) for row in values) if values else None,
-            "median_last_nonfoot_contact_step": median(row["last_nonfoot_contact_step"] or 0 for row in values) if values else None,
+            "expectations_met": ratio(sum(not failed for failed in failures.values()), len(expected))
+            if criteria
+            else None,
+            "median_abs_final_heading_deg": median(abs(row["final_heading_change_deg"]) for row in values)
+            if values
+            else None,
+            "median_last_nonfoot_contact_step": median(row["last_nonfoot_contact_step"] or 0 for row in values)
+            if values
+            else None,
             "median_forward_m_s": median(row["mean_forward_m_s"] for row in values) if values else None,
             "median_support_switches": median(row["support_switches"] for row in values) if values else None,
             "failure_counts": dict(Counter(reason for reasons in failures.values() for reason in reasons)),
@@ -218,11 +264,22 @@ def summarize(rows, plan=None):
         }
     count = sum(item["walking"]["total"] for item in groups.values())
     walk = ratio(sum(item["walking"]["passed"] for item in groups.values()), count)
-    matched = ratio(sum(item["expectations_met"]["passed"] for item in groups.values()), count) if criteria else None
-    passed = criteria and matched["fraction"] >= criteria["minimum_pass_fraction"] and all(
-        item["expectations_met"]["fraction"] >= criteria["minimum_pass_fraction"] for item in groups.values())
-    return {"outcome": ("passed" if passed else "failed") if criteria else "unscored",
-            "walking": walk, "expectations_met": matched, "groups": groups}
+    expectations = [score for item in groups.values() if (score := item["expectations_met"]) is not None]
+    matched = ratio(sum(score["passed"] for score in expectations), count) if criteria else None
+    threshold = criteria["minimum_pass_fraction"] if criteria else None
+    passed = (
+        threshold is not None
+        and matched is not None
+        and matched["fraction"] is not None
+        and matched["fraction"] >= threshold
+        and all(score["fraction"] is not None and score["fraction"] >= threshold for score in expectations)
+    )
+    return {
+        "outcome": ("passed" if passed else "failed") if criteria else "unscored",
+        "walking": walk,
+        "expectations_met": matched,
+        "groups": groups,
+    }
 
 
 def checkpoint_identity(round_dir, checkpoint):
@@ -231,11 +288,14 @@ def checkpoint_identity(round_dir, checkpoint):
     snapshot = round_dir / "checkpoints" / checkpoint
     metadata = read(snapshot / "checkpoint.json")
     policy = digest((snapshot / "policy.onnx").read_bytes())
-    if (metadata["id"] != checkpoint or metadata["iteration"] != int(checkpoint[7:])
-            or metadata["file"] != f"{checkpoint}.pt"
-            or digest((round_dir / metadata["file"]).read_bytes()) != metadata["sha256"]
-            or read(snapshot / "artifact.json")["onnx_sha256"] != policy
-            or metadata.get("onnx_sha256", policy) != policy):
+    if (
+        metadata["id"] != checkpoint
+        or metadata["iteration"] != int(checkpoint[7:])
+        or metadata["file"] != f"{checkpoint}.pt"
+        or digest((round_dir / metadata["file"]).read_bytes()) != metadata["sha256"]
+        or read(snapshot / "artifact.json")["onnx_sha256"] != policy
+        or metadata.get("onnx_sha256", policy) != policy
+    ):
         raise ValueError(f"checkpoint or ONNX digest does not match {checkpoint}")
     return metadata, policy
 
@@ -247,8 +307,9 @@ def verified_checkpoint_rows(round_dir, report, run_id, checkpoint, policy):
     for record in report["replays"]:
         if record["comparison"] != "trained":
             continue
-        row = score_checkpoint(Path(record["preview_log"]), run_id=run_id, checkpoint=checkpoint,
-                               policy=policy, fingerprint=fingerprint)
+        row = score_checkpoint(
+            Path(record["preview_log"]), run_id=run_id, checkpoint=checkpoint, policy=policy, fingerprint=fingerprint
+        )
         if row["samples_sha256"] != record["samples_sha256"]:
             raise ValueError("startup evidence digest changed")
         yield {**row, "group": record["group"]}
@@ -257,8 +318,12 @@ def verified_checkpoint_rows(round_dir, report, run_id, checkpoint, policy):
 def result_for_attempt(round_dir, report, historical_round=None):
     run = read(round_dir / "round.json")
     actual = read(round_dir / "run-result.json")
-    if (report["run_id"] != run["runId"] or actual["status"] != "finished" or actual["completed_updates"] < 1
-            or actual["completed_updates"] != actual["effective"]["iterations"]):
+    if (
+        report["run_id"] != run["runId"]
+        or actual["status"] != "finished"
+        or actual["completed_updates"] < 1
+        or actual["completed_updates"] != actual["effective"]["iterations"]
+    ):
         raise ValueError("startup report does not belong to the completed round")
     checkpoint = f"update-{actual['completed_updates']:03}"
     policy = digest((round_dir / "checkpoints" / checkpoint / "policy.onnx").read_bytes())
@@ -268,23 +333,42 @@ def result_for_attempt(round_dir, report, historical_round=None):
     if plan and historical_round is not None and historical_round != plan["round"]:
         raise ValueError("reported round number differs from its frozen plan")
     reference = read(round_dir / "round-input.json")["reference"]
-    if plan and (verify_plan(Path(snapshot["plan_path"])) != plan or reference["startup_gate_sha256"] != plan["sha256"]):
+    if (
+        snapshot is not None
+        and plan
+        and (verify_plan(Path(snapshot["plan_path"])) != plan or reference["startup_gate_sha256"] != plan["sha256"])
+    ):
         raise ValueError("training did not use the frozen round plan")
     rows = list(verified_checkpoint_rows(round_dir, report, run["runId"], checkpoint, policy))
     if not rows and not plan:
         raise ValueError("report has no candidate startup evidence")
     audit = report["reward_audit"]
     reward = read(round_dir / "reward-config.json")
-    if (audit["checked_steps"] < 1 or audit["first_mismatch"] is not None
-            or audit["reward_sha256"] != reward["sha256"] or audit["reward_sha256"] != reference["reward_sha256"]):
+    if (
+        audit["checked_steps"] < 1
+        or audit["first_mismatch"] is not None
+        or audit["reward_sha256"] != reward["sha256"]
+        or audit["reward_sha256"] != reference["reward_sha256"]
+    ):
         raise ValueError("startup report does not have a passing reward audit")
-    result = {"event": "eureka_round_result", "version": 1,
-              "round": plan["round"] if plan else historical_round, "plan_sha256": plan["sha256"] if plan else None,
-              "run_id": run["runId"], "checkpoint": checkpoint, "policy_sha256": policy,
-              "reward": {"sha256": reward["sha256"], "parameters": reward["parameters"],
-                         "module_sha256": reward.get("module_sha256"), "audited_steps": audit["checked_steps"],
-                         "term_trigger_counts": audit["trigger_counts"]},
-              "expectations": plan["expectations"] if plan else None, **summarize(rows, plan)}
+    result = {
+        "event": "eureka_round_result",
+        "version": 1,
+        "round": plan["round"] if plan else historical_round,
+        "plan_sha256": plan["sha256"] if plan else None,
+        "run_id": run["runId"],
+        "checkpoint": checkpoint,
+        "policy_sha256": policy,
+        "reward": {
+            "sha256": reward["sha256"],
+            "parameters": reward["parameters"],
+            "module_sha256": reward.get("module_sha256"),
+            "audited_steps": audit["checked_steps"],
+            "term_trigger_counts": audit["trigger_counts"],
+        },
+        "expectations": plan["expectations"] if plan else None,
+        **summarize(rows, plan),
+    }
     if report.get("replay_errors"):
         result["replay_errors"] = report["replay_errors"]
     return result

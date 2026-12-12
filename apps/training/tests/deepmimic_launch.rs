@@ -1,25 +1,16 @@
 #[path = "../../../.cargo/test_directory.rs"]
 mod test_paths;
 
-use microduck_training::deepmimic::{TASK_ID, TrainingOptions};
+use microduck_training::deepmimic::TASK_ID;
 use microduck_training::launch::{MjlabRun, task_arguments};
 use test_paths::test_directory;
 
 #[test]
-fn python_training_receives_the_clip_directory() {
+fn python_training_receives_task_arguments_unchanged() {
     let directory = test_directory();
     let project = microduck_training::bundle::project().unwrap();
-    let clip = directory.join("fixture clip");
     let result = directory.join("result");
-    let options = TrainingOptions {
-        clip_id: Some("clip-fixture".into()),
-        recording_id: None,
-        seed: Some(7),
-        num_envs: None,
-        iterations: None,
-        baseline: false,
-    };
-    let args = options.arguments(Some(&clip)).unwrap();
+    let args = task_arguments(TASK_ID, ["--deepmimic-clip-id", "clip-fixture", "--seed=0"].map(str::to_owned));
     let run = MjlabRun::new("uv", &args, &project, &result).unwrap();
     let command = run.command("run", &directory.join("venv"), None).unwrap();
     let arguments: Vec<_> = command
@@ -31,14 +22,14 @@ fn python_training_receives_the_clip_directory() {
     assert!(
         arguments
             .windows(2)
-            .any(|pair| pair == ["--deepmimic-clip", &clip.to_string_lossy()])
+            .any(|pair| pair == ["--deepmimic-clip-id", "clip-fixture"])
     );
     assert!(
         arguments
             .windows(2)
             .any(|pair| pair == ["--run-dir", &result.to_string_lossy()])
     );
-    assert!(arguments.windows(2).any(|pair| pair == ["--seed", "7"]));
+    assert_eq!(arguments.last().unwrap(), "--seed=0");
     assert!(
         microduck_training::bundle::modules(&project)
             .join("deepmimic/convert.py")

@@ -12,7 +12,6 @@ from training.preview_log import read_preview_log
 
 from .motion import ReferenceMotion, rotation
 
-
 STANDARD = {
     "leg_rmse_rad": 0.16,
     "foot_rms_m": 0.018,
@@ -34,8 +33,7 @@ def heading_frame(quaternions):
 
 
 def relative_feet(poses, roots, quaternions):
-    return np.stack([rotation(quaternions).inv().apply(poses[:, foot] - roots)
-                     for foot in range(2)], axis=1)
+    return np.stack([rotation(quaternions).inv().apply(poses[:, foot] - roots) for foot in range(2)], axis=1)
 
 
 def similarities(teacher, student, step_s, leg_slots, standard):
@@ -51,9 +49,9 @@ def similarities(teacher, student, step_s, leg_slots, standard):
     joint_delta = student["output_qpos"][:, leg_slots] - teacher["output_qpos"][:, leg_slots]
     joint_delta = np.arctan2(np.sin(joint_delta), np.cos(joint_delta))
     feet_delta = relative_feet(student["foot_pos_world"], student_root, student_quat) - relative_feet(
-        teacher["foot_pos_world"], teacher_root, teacher_quat)
-    angle = ((student_heading * rotation(student_quat)) *
-             (teacher_heading * rotation(teacher_quat)).inv()).magnitude()
+        teacher["foot_pos_world"], teacher_root, teacher_quat
+    )
+    angle = ((student_heading * rotation(student_quat)) * (teacher_heading * rotation(teacher_quat)).inv()).magnitude()
     errors = {
         "leg_rmse_rad": np.sqrt(np.mean(joint_delta**2, axis=1)),
         "foot_rms_m": np.sqrt(np.mean(np.sum(feet_delta**2, axis=2), axis=1)),
@@ -71,11 +69,13 @@ def similarities(teacher, student, step_s, leg_slots, standard):
 
 def score(teacher, student, step_s, leg_slots, standard=STANDARD):
     teacher_x, student_x, moving, moving_match, pose_match, upright, errors = similarities(
-        teacher, student, step_s, leg_slots, standard)
+        teacher, student, step_s, leg_slots, standard
+    )
     if not moving.any() or teacher_x[-1] <= 0:
         raise ValueError("teacher clip has no forward walking interval")
-    required_distance = max(standard["minimum_forward_m"],
-                            float(teacher_x[-1]) * standard["minimum_teacher_forward_fraction"])
+    required_distance = max(
+        standard["minimum_forward_m"], float(teacher_x[-1]) * standard["minimum_teacher_forward_fraction"]
+    )
     moving_fraction = float(moving_match.sum() / moving.sum())
     upright_fraction = float(upright.mean())
     gates = {
@@ -118,8 +118,9 @@ def compare(bundle, preview, *, max_frames=None):
         poses = np.asarray([row["bodyPoses"][index] for row in rows])
         feet.append(poses[:, :3] + rotation(poses[:, 3:]).apply(foot["local_position"]))
     student = {
-        "output_qpos": (np.asarray([row["motorPositions"] for row in rows]) +
-                        np.asarray([row["passivePositions"] for row in rows]))[:, joint_indices],
+        "output_qpos": (
+            np.asarray([row["motorPositions"] for row in rows]) + np.asarray([row["passivePositions"] for row in rows])
+        )[:, joint_indices],
         "root_pos": np.asarray([row["trunkPosition"] for row in rows]),
         "root_quat_wxyz": np.asarray([row["trunkQuaternion"] for row in rows]),
         "foot_pos_world": np.stack(feet, axis=1),
@@ -131,20 +132,25 @@ def compare(bundle, preview, *, max_frames=None):
         raise ValueError("recorded command differs from preview command")
     if not all(np.isfinite(values).all() for values in student.values()):
         raise ValueError("preview contains non-finite pose data")
-    leg_slots = [index for index, name in enumerate(motion.joint_names) if name.startswith(
-        ("left_hip", "right_hip", "left_knee", "right_knee", "left_ankle", "right_ankle"))]
+    leg_slots = [
+        index
+        for index, name in enumerate(motion.joint_names)
+        if name.startswith(("left_hip", "right_hip", "left_knee", "right_knee", "left_ankle", "right_ankle"))
+    ]
     result = score(teacher, student, step_s, leg_slots)
-    result.update({
-        "teacher_manifest_sha256": motion.manifest_sha256,
-        "teacher_execution_fingerprint": motion.manifest["source"]["execution_profile"]["execution_fingerprint"],
-        "student_execution_fingerprint": preview_report["executionFingerprint"],
-        "run_id": preview_report["runId"],
-        "checkpoint_id": preview_report["checkpointId"],
-        "policy_sha256": preview_report["policySha256"],
-        "duration_s": float(motion.time[count - 1]),
-        "compared_frames": count,
-        "standard": STANDARD,
-    })
+    result.update(
+        {
+            "teacher_manifest_sha256": motion.manifest_sha256,
+            "teacher_execution_fingerprint": motion.manifest["source"]["execution_profile"]["execution_fingerprint"],
+            "student_execution_fingerprint": preview_report["executionFingerprint"],
+            "run_id": preview_report["runId"],
+            "checkpoint_id": preview_report["checkpointId"],
+            "policy_sha256": preview_report["policySha256"],
+            "duration_s": float(motion.time[count - 1]),
+            "compared_frames": count,
+            "standard": STANDARD,
+        }
+    )
     return result
 
 

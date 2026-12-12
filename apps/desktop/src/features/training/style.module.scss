@@ -165,6 +165,43 @@
   }
 }
 
+.randomizationParameters h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.randomizationStatus {
+  margin: 6px 0 0;
+  color: $muted;
+
+  &.randomizationEnabled {
+    color: #176644;
+  }
+}
+
+.randomizationParameters {
+  padding-top: 12px;
+  border-top: 1px solid $border;
+
+  dl {
+    display: grid;
+    gap: 6px;
+    margin: 8px 0 0;
+  }
+
+  dl > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  dd {
+    margin: 0;
+    white-space: nowrap;
+  }
+}
+
 .actions {
   display: flex;
   gap: 8px;

@@ -47,7 +47,6 @@ export const ServoLibraryPage = defineComponent(() => {
       ["backlash", "齿轮回差", valueText(profile.hardwareBacklashDeg, "°")],
       ["resolution", "编码器分辨率", valueText(profile.resolution, " count/rev")],
       ["voltage_range", "硬件输入电压范围", rangeText(profile.hardwareVoltageRange, " V")],
-      ["rated_voltage", "BAM 标称供电电压", valueText(profile.bamVin, " V")],
       [
         "torque_constant_datasheet",
         "规格书转矩电流比",
@@ -119,39 +118,32 @@ export const ServoLibraryPage = defineComponent(() => {
         <div class={style.catalogDetailGrid}>
           <article class={[style.panelCard, style.catalogDetailCard]}>
             <div class={style.cardTopline}>
-              <h2>质量与动力学</h2>
-              <span class={style.muted}>duck-body</span>
+              <h2>BAM M6</h2>
             </div>
-            <section class={style.catalogSubsection}>
-              <h3>质量与硬件</h3>
-              <div class={style.factsList}>
-                {hardwareRows.value.map(([key, meaning, value]) => (
-                  <div class={style.factRow}>
-                    <div class={[style.factKey, style.mono]}>
-                      {key}（{meaning}）
-                    </div>
-                    <div class={style.factValue}>{value}</div>
+            <div class={style.factsList}>
+              {bamRows.value.map(([key, meaning, value]) => (
+                <div class={style.factRow} key={key}>
+                  <div class={[style.factKey, style.mono]}>
+                    {key}（{meaning}）
                   </div>
-                ))}
-              </div>
-            </section>
-            <section class={style.catalogSubsection}>
-              <h3>BAM M6</h3>
-              <div class={style.factsList}>
-                {bamRows.value.map(([key, meaning, value]) => (
-                  <div class={style.factRow}>
-                    <div class={[style.factKey, style.mono]}>
-                      {key}（{meaning}）
-                    </div>
-                    <div class={style.factValue}>{value}</div>
-                  </div>
-                ))}
-              </div>
-            </section>
+                  <div class={style.factValue}>{value}</div>
+                </div>
+              ))}
+            </div>
           </article>
           <article class={[style.panelCard, style.catalogDetailCard]}>
             <div class={style.cardTopline}>
-              <h2>训练随机化</h2>
+              <h2>质量与动力学</h2>
+            </div>
+            <div class={style.factsList}>
+              {hardwareRows.value.map(([key, meaning, value]) => (
+                <div class={style.factRow} key={key}>
+                  <div class={[style.factKey, style.mono]}>
+                    {key}（{meaning}）
+                  </div>
+                  <div class={style.factValue}>{value}</div>
+                </div>
+              ))}
             </div>
           </article>
         </div>

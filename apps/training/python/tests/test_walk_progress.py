@@ -2,8 +2,8 @@ import unittest
 
 import torch
 
+from eureka.startup_phase import RISING, STEPPING, WALKING, FirstSupportTransfer, StartupPhase
 from eureka.walk_progress import WalkProgress
-from eureka.startup_phase import FirstSupportTransfer, RISING, STEPPING, WALKING, StartupPhase
 
 
 class WalkProgressTests(unittest.TestCase):
@@ -33,8 +33,9 @@ class WalkProgressTests(unittest.TestCase):
         state = phase.observe(torch.tensor([1, 43]), supported, left, ~left, torch.tensor([0.12, 0.0]))
         self.assertEqual(state.tolist(), [RISING, STEPPING])
         for tick in range(44, 49):
-            state = phase.observe(torch.tensor([1, tick]), torch.zeros(2, dtype=torch.bool), left, ~left,
-                                  torch.zeros(2))
+            state = phase.observe(
+                torch.tensor([1, tick]), torch.zeros(2, dtype=torch.bool), left, ~left, torch.zeros(2)
+            )
         self.assertEqual(state.tolist(), [RISING, RISING])
 
     def test_complete_walk_requires_healthy_tail_speed_and_foot_switches(self):
@@ -54,8 +55,9 @@ class WalkProgressTests(unittest.TestCase):
                 self.assertFalse(bool(complete.any()))
 
         self.assertEqual(complete.tolist(), [True, False, False, False])
-        _, regained, _ = progress.observe(torch.tensor([1, 250, 250, 250]), 250,
-                                          torch.full((4,), 0.06), tilt, left, right, ~other, forward)
+        _, regained, _ = progress.observe(
+            torch.tensor([1, 250, 250, 250]), 250, torch.full((4,), 0.06), tilt, left, right, ~other, forward
+        )
         self.assertEqual(regained.tolist(), [False, True, True, True])
 
     def test_one_tick_contacts_do_not_count_as_alternating_support(self):
@@ -65,7 +67,8 @@ class WalkProgressTests(unittest.TestCase):
         progress = WalkProgress(height, 0.02)
         for step in range(1, 251):
             left = torch.tensor([step % 2 == 0])
-            switch, _, complete = progress.observe(torch.tensor([step]), 250, height, tilt, left, ~left,
-                                                   torch.tensor([False]), forward)
+            switch, _, complete = progress.observe(
+                torch.tensor([step]), 250, height, tilt, left, ~left, torch.tensor([False]), forward
+            )
             self.assertFalse(bool(switch[0]))
         self.assertFalse(bool(complete[0]))

@@ -2,18 +2,28 @@
 
 from copy import deepcopy
 from functools import cache
+from typing import cast
 
 from training.parameters import option
+from training.randomization import GROUND_CONTACT_PARAMETERS
 
 from .recipe import default_recipe
 
 TASK_ID = "Microduck-DeepMimic-Velstand-Flat-v1"
+RANDOMIZATION = GROUND_CONTACT_PARAMETERS
+RECORDING_FLAG = "--deepmimic-recording"
+CLIP_FLAG = "--deepmimic-clip-id"
 DESKTOP = {
     "label": "DeepMimic · 行走模仿",
-    "source": {"kind": "recording", "label": "奖励来源", "nameSuffix": "-deepmimic"},
+    "source": {
+        "kind": "recording",
+        "label": "奖励来源",
+        "nameSuffix": "-deepmimic",
+        "recordingFlag": RECORDING_FLAG,
+        "clipFlag": CLIP_FLAG,
+    },
     "recipe": "deepmimic",
     "experimentPrefix": "deepmimic",
-    "baseline": {"recipe": "ppo-baseline", "label": "PPO 基线"},
     "recordedPreview": False,
 }
 
@@ -30,9 +40,7 @@ def make_env_cfg(target_model="xl330"):
     cfg = deepcopy(make_microduck_velocity_env_cfg())
     # Preserve the contact budget of the recorded groundcontact experiment.
     cfg.sim.nconmax = 200
-    cfg.rewards = {
-        name: deepcopy(cfg.rewards[name]) for name in recipe["task_rewards"]
-    }
+    cfg.rewards = {name: deepcopy(cfg.rewards[name]) for name in recipe["task_rewards"]}
     for name, weight in recipe["task_rewards"].items():
         cfg.rewards[name].weight = weight
     cfg.curriculum = {}
@@ -43,12 +51,16 @@ def make_env_cfg(target_model="xl330"):
     }
     cfg.terminations = {
         "time_out": TerminationTermCfg(func=mdp.time_out, time_out=True),
-        "fallen": TerminationTermCfg(func=fallen, params={
-            "minimum_height": recipe["termination"]["minimum_root_height_m"],
-            "maximum_tilt": recipe["termination"]["maximum_tilt_rad"],
-        }),
-        "nan_state": TerminationTermCfg(func=duck_mdp.robot_state_is_nan,
-            params={"sensor_names": ("feet_ground_contact",)}),
+        "fallen": TerminationTermCfg(
+            func=fallen,
+            params={
+                "minimum_height": recipe["termination"]["minimum_root_height_m"],
+                "maximum_tilt": recipe["termination"]["maximum_tilt_rad"],
+            },
+        ),
+        "nan_state": TerminationTermCfg(
+            func=duck_mdp.robot_state_is_nan, params={"sensor_names": ("feet_ground_contact",)}
+        ),
     }
     if target_model == "xl330":
         cfg = make_backlash_variant(cfg, deepcopy(MICRODUCK_BACKLASH_ROBOT_CFG))
@@ -58,7 +70,7 @@ def make_env_cfg(target_model="xl330"):
     # walking reset_base event supplies the standing height. We replaced that
     # event, so the ordinary reset must supply an explicit above-ground pose.
     cfg.scene.entities["robot"].init_state.pos = (0.0, 0.0, recipe["reset"]["nominal_root_height_m"])
-    twist = cfg.commands["twist"]
+    twist = cast(duck_mdp.VelocityCommandCommandOnlyCfg, cfg.commands["twist"])
     twist.ranges.lin_vel_x = (0.15, 0.15)
     twist.ranges.lin_vel_y = (0.0, 0.0)
     twist.ranges.ang_vel_z = (0.0, 0.0)
@@ -71,7 +83,7 @@ def make_env_cfg(target_model="xl330"):
     twist.heading_command = False
     twist.ranges.heading = None
     for name in ("head_pose", "body_pose"):
-        command = cfg.commands[name]
+        command = cast(duck_mdp.UniformPoseCommandCfg, cfg.commands[name])
         command.ranges = tuple((0.0, 0.0) for _ in command.ranges)
     for group in cfg.observations.values():
         group.enable_corruption = False
@@ -101,7 +113,8 @@ def fallen(env, minimum_height, maximum_tilt):
     if getattr(env, "_training_forward_step", -1) != env.common_step_counter:
         env.sim.forward()
     return mdp.root_height_below_minimum(env, minimum_height + env.scene.env_origins[:, 2]) | mdp.bad_orientation(
-        env, limit_angle=maximum_tilt,
+        env,
+        limit_angle=maximum_tilt,
     )
 
 
@@ -150,12 +163,17 @@ def add_options(parser=None):
     plan = parser.add_mutually_exclusive_group() if parser is not None else None
     return [
         option(reference, "--deepmimic-clip", "path", help="saved recording clip directory"),
-        option(reference, "--deepmimic-recording", "text", help="complete desktop recording ID"),
+        option(reference, CLIP_FLAG, "text", help="saved desktop recording clip ID"),
+        option(reference, RECORDING_FLAG, "text", help="complete desktop recording ID"),
         option(reference, "--deepmimic-bundle", "path", help="prepared reference motion bundle"),
-        option(parser, "--deepmimic-playback", "text", choices=("finite", "cyclic"),
-               help="playback for a recording clip (defaults to finite)"),
+        option(
+            parser,
+            "--deepmimic-playback",
+            "text",
+            choices=("finite", "cyclic"),
+            help="playback for a recording clip (defaults to finite)",
+        ),
         option(parser, "--deepmimic-manifest-sha256", "text", help="hash of the selected reference manifest"),
-        option(parser, "--deepmimic-baseline", "boolean", default=False, help="run the PPO baseline"),
         option(plan, "--deepmimic-plan", "path", help="walking plan for the imitation run"),
         option(plan, "--deepmimic-inline-plan", "text", help="walking plan JSON with an absolute teacher ONNX path"),
     ]

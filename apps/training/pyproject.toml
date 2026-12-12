@@ -31,3 +31,39 @@ explicit = true
 name = "aliyun"
 url = "https://mirrors.aliyun.com/pypi/simple/"
 default = true
+
+[tool.ruff]
+line-length = 120
+src = ["python"]
+# Registered reward sources are identified by the SHA-256 of their exact bytes.
+force-exclude = true
+extend-exclude = [
+    "python/eureka/validation/batch_012/controlled_rise.py",
+    "python/eureka/validation/batch_012/launch_heading.py",
+    "python/eureka/validation/batch_012/launch_transfer.py",
+    "python/eureka/validation/batch_012/teacher_launch.py",
+    "python/eureka/validation/batch_012/terminal_heading.py",
+    "python/eureka/validation/batch_013/guided_seated_launch.py",
+    "python/eureka/validation/batch_013/seated_launch.py",
+    "python/eureka/validation/batch_014/straight_crouch.py",
+    "python/eureka/validation/batch_015/reference_crouch.py",
+    "python/eureka/validation/batch_016/seated_walk_heading.py",
+    "python/eureka/validation/batch_017/crouch_launch_heading.py",
+    "python/eureka/validation/batch_020/regional_action_control.py",
+    "python/eureka/validation/batch_029/phase_scored_startup.py",
+    "python/eureka/validation/batch_030/reward.py",
+    "python/eureka/validation/batch_032/reward.py",
+]
+
+[tool.ruff.lint]
+extend-select = ["I"]
+
+[tool.ty.analysis]
+# MuJoCo re-exports the native bindings without Python type stubs.
+replace-imports-with-any = ["mujoco"]
+
+[tool.ty.environment]
+root = ["python"]
+
+[tool.ty.src]
+include = ["python"]

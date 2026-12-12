@@ -69,16 +69,23 @@ class ReferenceMotion:
             if not np.isfinite(array).all():
                 raise ValueError(f"Non-finite motion array {name}")
         time = arrays["time_s"]
-        if (abs(time[0]) > 1e-8 or not np.all(np.diff(time) > 0)
-                or not np.allclose(np.diff(time), self.manifest["timing"]["control_s"], atol=1e-8, rtol=0)
-                or abs(time[-1] - clip["duration_s"]) > 1e-8):
+        if (
+            abs(time[0]) > 1e-8
+            or not np.all(np.diff(time) > 0)
+            or not np.allclose(np.diff(time), self.manifest["timing"]["control_s"], atol=1e-8, rtol=0)
+            or abs(time[-1] - clip["duration_s"]) > 1e-8
+        ):
             raise ValueError("Invalid reference timeline")
         quat = arrays["root_quat_wxyz"]
         if not np.allclose(np.linalg.norm(quat, axis=-1), 1, atol=1e-6, rtol=0):
             raise ValueError("Non-unit reference quaternion")
         for suffix in ("qpos", "qvel"):
-            if not np.allclose(arrays[f"motor_{suffix}"] + arrays[f"passive_{suffix}"],
-                               arrays[f"output_{suffix}"], atol=1e-9, rtol=1e-9):
+            if not np.allclose(
+                arrays[f"motor_{suffix}"] + arrays[f"passive_{suffix}"],
+                arrays[f"output_{suffix}"],
+                atol=1e-9,
+                rtol=1e-9,
+            ):
                 raise ValueError(f"Output {suffix} differs from motor plus passive state")
         if clip["playback"] == "cyclic":
             # Recompute seam checks. A changed manifest cannot grant cyclic playback.
@@ -94,12 +101,17 @@ class ReferenceMotion:
         self.duration_s = float(time[-1])
         self.cyclic = clip["playback"] == "cyclic"
         self.time = torch.as_tensor(time.copy(), device=self.device, dtype=torch.float64)
-        self.arrays = {name: torch.as_tensor(array.copy(), device=self.device, dtype=dtype)
-                       for name, array in arrays.items() if name != "time_s"}
+        self.arrays = {
+            name: torch.as_tensor(array.copy(), device=self.device, dtype=dtype)
+            for name, array in arrays.items()
+            if name != "time_s"
+        }
         self.joint_names = tuple(self.manifest["joint_names"])
         self._cycle_yaw = yaw(self.arrays["root_quat_wxyz"][-1]) - yaw(self.arrays["root_quat_wxyz"][0])
         self._cycle_yaw = torch.atan2(torch.sin(self._cycle_yaw), torch.cos(self._cycle_yaw))
-        self._cycle_translation = self.arrays["root_pos"][-1] - rotate_heading(self.arrays["root_pos"][0], self._cycle_yaw)
+        self._cycle_translation = self.arrays["root_pos"][-1] - rotate_heading(
+            self.arrays["root_pos"][0], self._cycle_yaw
+        )
         self._cycle_translation = self._cycle_translation.clone()
         self._cycle_translation[2] = 0
 
@@ -122,7 +134,9 @@ class ReferenceMotion:
         if self.cyclic:
             self._accumulate_cycle(result, cycles.to(self.dtype))
         result["time_s"] = times.to(self.dtype)
-        result["completed"] = torch.zeros_like(requested, dtype=torch.bool) if self.cyclic else requested >= self.duration_s
+        result["completed"] = (
+            torch.zeros_like(requested, dtype=torch.bool) if self.cyclic else requested >= self.duration_s
+        )
         return result
 
     def _accumulate_cycle(self, result, cycles):
@@ -145,9 +159,13 @@ class ReferenceMotion:
         result["root_quat_wxyz"] = quat_mul(turn, result["root_quat_wxyz"])
 
 
-
-CYCLIC_THRESHOLDS = {"pose_rad": 0.05, "velocity_rad_s": 0.5, "foot_position_m": 0.01,
-                     "root_height_m": 0.01, "root_orientation_rad": 0.1}
+CYCLIC_THRESHOLDS = {
+    "pose_rad": 0.05,
+    "velocity_rad_s": 0.5,
+    "foot_position_m": 0.01,
+    "root_height_m": 0.01,
+    "root_orientation_rad": 0.1,
+}
 
 
 def rotation(quaternion):
@@ -172,15 +190,18 @@ def cyclic_alignment(arrays):
     for name in ("root_lin_vel_world", "root_ang_vel_world"):
         arrays[name] = transform.apply(arrays[name])
     orientation = rotation(arrays["root_quat_wxyz"])
-    local_feet = np.stack([orientation[i].inv().apply(arrays["foot_pos_world"][i] - arrays["root_pos"][i]) for i in range(len(root))])
-    errors = {"pose_rad": float(np.max(np.abs(arrays["output_qpos"][-1] - arrays["output_qpos"][0]))),
-              "velocity_rad_s": float(np.max(np.abs(arrays["output_qvel"][-1] - arrays["output_qvel"][0]))),
-              "foot_position_m": float(np.max(np.linalg.norm(local_feet[-1] - local_feet[0], axis=1))),
-              "root_height_m": float(abs(arrays["root_pos"][-1, 2] - arrays["root_pos"][0, 2]))}
+    local_feet = np.stack(
+        [orientation[i].inv().apply(arrays["foot_pos_world"][i] - arrays["root_pos"][i]) for i in range(len(root))]
+    )
+    errors = {
+        "pose_rad": float(np.max(np.abs(arrays["output_qpos"][-1] - arrays["output_qpos"][0]))),
+        "velocity_rad_s": float(np.max(np.abs(arrays["output_qvel"][-1] - arrays["output_qvel"][0]))),
+        "foot_position_m": float(np.max(np.linalg.norm(local_feet[-1] - local_feet[0], axis=1))),
+        "root_height_m": float(abs(arrays["root_pos"][-1, 2] - arrays["root_pos"][0, 2])),
+    }
     up = orientation.apply(np.tile([0, 0, 1], (len(root), 1)))
     errors["root_orientation_rad"] = float(np.arccos(np.clip(up[0] @ up[-1], -1, 1)))
     failed = {key: value for key, value in errors.items() if value > CYCLIC_THRESHOLDS[key]}
     if failed:
         raise ValueError(f"Cyclic seam exceeds thresholds: {failed}")
     return errors
-

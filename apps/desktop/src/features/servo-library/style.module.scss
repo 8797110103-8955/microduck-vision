@@ -32,10 +32,6 @@
     }
   }
 
-  .muted {
-    color: $muted;
-  }
-
   .mono {
     font-size: 12px;
   }
@@ -64,19 +60,6 @@
 
   .catalogDetailCard {
     min-width: 0;
-  }
-
-  .catalogSubsection {
-    display: grid;
-    gap: 10px;
-    margin-top: 20px;
-
-    h3 {
-      margin: 0;
-      color: $muted;
-      font-size: 12px;
-      font-weight: 500;
-    }
   }
 
   .factsList {

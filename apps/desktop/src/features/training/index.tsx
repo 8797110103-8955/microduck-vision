@@ -22,10 +22,6 @@ import { SceneStage } from "../scene-stage";
 import { useTaskConfiguration } from "./task-configuration";
 import style from "./style.module.scss";
 
-function isBaseline(recipe: string | undefined, experimentId: string, method?: string) {
-  return !!recipe && (method === recipe || experimentId.toLowerCase().startsWith(`${recipe}-`));
-}
-
 function inputValue(event: Event) {
   return event.currentTarget instanceof HTMLInputElement ? event.currentTarget.value : "";
 }
@@ -82,10 +78,16 @@ export const TrainingPage = defineComponent(() => {
   );
   const configurationState = useTaskConfiguration(() => task.value);
   const taskParameters = computed(() => configurationState.configuration.value?.parameters ?? []);
+  const randomizationParameters = computed(
+    () => configurationState.configuration.value?.randomization ?? [],
+  );
   const numericParameters = computed(() =>
     taskParameters.value.filter(
       ({ label, flag, kind }) => label && flag && (kind === "integer" || kind === "number"),
     ),
+  );
+  const choiceParameters = computed(() =>
+    taskParameters.value.filter(({ label, flag, choices }) => label && flag && choices.length),
   );
   const sourceScript = useStorage(() => scriptSource.value?.storageKey ?? "", "", undefined, {
     writeDefaults: false,
@@ -125,22 +127,15 @@ export const TrainingPage = defineComponent(() => {
   const roundsError = ref<string | null>(null);
   const enteredExperimentId = ref<string | null>(null);
   const replaceExperiment = ref(true);
-  const baselineOpen = ref(false);
   const publicationOpen = ref(false);
   const publicationTaskId = ref("");
   const previewMachineId = ref("");
-  const baselineHistory = computed(() => baselineOpen.value && !publicationOpen.value);
   const histories = reactive({
     training: { experimentId: "", runId: "" },
-    baseline: { experimentId: "", runId: "" },
     publication: { experimentId: "", runId: "" },
   });
   const currentHistory = computed(() =>
-    publicationOpen.value
-      ? histories.publication
-      : baselineOpen.value
-        ? histories.baseline
-        : histories.training,
+    publicationOpen.value ? histories.publication : histories.training,
   );
   const initializationChoice = ref<
     | "fresh"
@@ -160,7 +155,6 @@ export const TrainingPage = defineComponent(() => {
   const previewing = ref(false);
   const candidatePreview = shallowRef<Awaited<ReturnType<typeof commands.trainingPreview>>>();
   const candidateIndex = ref(0);
-  const checkpointChoice = ref("");
   const startChoice = ref("");
   let previewEpoch = 0;
   let playbackStarted: number | undefined;
@@ -196,12 +190,19 @@ export const TrainingPage = defineComponent(() => {
   });
   const publicationMessage = ref("");
   const taskRounds = computed(() =>
-    rounds.value.filter(
-      (round) => round.record.taskId === task.value && (round.progress || round.checkpoints.length),
-    ),
+    rounds.value.filter((round) => {
+      const source = round.progress?.metadata.deepmimic;
+      return (
+        round.record.taskId === task.value &&
+        (round.progress || round.checkpoints.length) &&
+        (!source || source.trainingMethod === selectedTask.value?.recipe)
+      );
+    }),
   );
-  const matchesMachine = (round: (typeof rounds.value)[number]) => {
-    const machine = selectedMachine.value;
+  const matchesMachine = (
+    round: (typeof rounds.value)[number],
+    machine = selectedMachine.value,
+  ) => {
     const model = round.progress?.metadata.modelKind ?? round.previewModelKind;
     return (
       !!machine &&
@@ -220,16 +221,7 @@ export const TrainingPage = defineComponent(() => {
       ? rounds.value.filter(
           (round) => round.record.taskId === publicationTaskId.value && round.checkpoints.length,
         )
-      : baselineOpen.value
-        ? taskRounds.value
-        : taskRounds.value.filter(
-            (round) =>
-              !isBaseline(
-                selectedTask.value?.baseline?.recipe,
-                round.record.experimentId,
-                round.progress?.metadata.deepmimic?.trainingMethod,
-              ),
-          ),
+      : taskRounds.value,
   );
   const experimentIds = computed(() => [
     ...new Set(visibleRounds.value.map((round) => round.record.experimentId)),
@@ -237,11 +229,9 @@ export const TrainingPage = defineComponent(() => {
   const selectedExperimentId = computed(() =>
     experimentIds.value.includes(currentHistory.value.experimentId)
       ? currentHistory.value.experimentId
-      : baselineHistory.value
-        ? ""
-        : (visibleRounds.value.find(matchesMachine)?.record.experimentId ??
-          experimentIds.value[0] ??
-          ""),
+      : (visibleRounds.value.find((round) => matchesMachine(round))?.record.experimentId ??
+        experimentIds.value[0] ??
+        ""),
   );
   const historyRounds = computed(() =>
     visibleRounds.value
@@ -251,7 +241,7 @@ export const TrainingPage = defineComponent(() => {
   const selectedRound = computed(
     () =>
       historyRounds.value.find((round) => round.record.runId === currentHistory.value.runId) ??
-      historyRounds.value.find(matchesMachine) ??
+      historyRounds.value.find((round) => matchesMachine(round)) ??
       historyRounds.value[0],
   );
   const selectedCheckpoint = computed(() => selectedRound.value?.checkpoints.at(-1));
@@ -263,12 +253,6 @@ export const TrainingPage = defineComponent(() => {
   watch(parentCheckpoint, (checkpoint) => {
     if (!checkpoint && initializationChoice.value !== "fresh") initializationChoice.value = null;
   });
-  const previewCheckpoint = computed(
-    () =>
-      selectedRound.value?.checkpoints.find(
-        (checkpoint) => checkpoint.id === checkpointChoice.value,
-      ) ?? selectedCheckpoint.value,
-  );
   const previewModelKind = computed(() => selectedRound.value?.previewModelKind);
   const publicationTask = computed(() => taskById(publicationTaskId.value));
   const publicationWorkflow = computed(
@@ -281,33 +265,35 @@ export const TrainingPage = defineComponent(() => {
     () =>
       previewStarts.value.find((start) => start.id === startChoice.value) ?? previewStarts.value[0],
   );
-  const previewMachines = computed(() => {
-    const model = selectedRound.value?.progress?.metadata.modelKind ?? previewModelKind.value;
-    const motor = selectedRound.value?.progress?.metadata.servoProfile;
-    return store.state.virtualMachines.filter((machine) =>
-      model ? machine.modelKind === model : !motor || machine.servoModel === motor,
+  const previewMachines = computed(() => store.state.virtualMachines);
+  const previewMachine = computed(() => {
+    const round = selectedRound.value;
+    const machine = selectedMachine.value;
+    return (
+      previewMachines.value.find(({ id }) => id === previewMachineId.value) ??
+      (round && matchesMachine(round, machine) ? machine : undefined) ??
+      (round && previewMachines.value.find((candidate) => matchesMachine(round, candidate))) ??
+      machine ??
+      previewMachines.value[0]
     );
   });
-  const previewMachine = computed(
-    () =>
-      previewMachines.value.find(({ id }) => id === previewMachineId.value) ??
-      previewMachines.value.find(({ id }) => id === selectedMachine.value?.id) ??
-      previewMachines.value[0],
-  );
   const canPreview = computed(
     () =>
-      !!previewCheckpoint.value &&
+      !!selectedCheckpoint.value &&
       !!previewMachine.value &&
       !selectedRound.value?.previewError &&
       (!publicationWorkflow.value || !!previewStart.value),
   );
-  const canPublish = computed(
-    () => !publicationWorkflow.value && !previewModelKind.value && !!previewCheckpoint.value,
-  );
-  const compatiblePublicationTargets = computed(() =>
-    publicationTargets.value.filter(
-      (target) => target.servoModel === selectedRound.value?.progress?.metadata.servoProfile,
-    ),
+  const canPublish = computed(() => !!selectedCheckpoint.value);
+  const compatiblePublicationTargets = computed(() => {
+    const model = previewModelKind.value;
+    const motor =
+      selectedRound.value?.progress?.metadata.servoProfile ??
+      (model ? (model === "xl330" ? "xl330" : "hd1910") : null);
+    return publicationTargets.value.filter((target) => !motor || target.servoModel === motor);
+  });
+  const publicationTarget = computed(() =>
+    compatiblePublicationTargets.value.find(({ id }) => id === publicationTargetId.value),
   );
   const initializationMode = computed(() => {
     const round = selectedRound.value;
@@ -377,6 +363,11 @@ export const TrainingPage = defineComponent(() => {
     { immediate: true },
   );
   const parameters = ref<Record<string, string>>({});
+  const randomizationEnabled = computed(() => {
+    const seed =
+      parameters.value.seed || taskParameters.value.find(({ key }) => key === "seed")?.defaultValue;
+    return Number(seed) > 0;
+  });
   let restoredIterations: string | undefined;
   watch(task, () => {
     parameters.value = {};
@@ -385,8 +376,6 @@ export const TrainingPage = defineComponent(() => {
   const preparing = ref(false);
   const stopping = ref(false);
   const error = ref<string | null>(null);
-  let baselineDefaults = { clipId: "", parameters: { ...parameters.value } };
-  const baselineSettings = reactive({ ...baselineDefaults });
   const clips = ref<Awaited<ReturnType<typeof commands.recordingClips>>>([]);
   const recordings = ref<Awaited<ReturnType<typeof commands.recordingList>>>([]);
   const clipId = ref("");
@@ -440,9 +429,6 @@ export const TrainingPage = defineComponent(() => {
   const selectedClip = computed(() =>
     availableReferences.value.find((item) => item.id === clipId.value),
   );
-  const selectedBaselineClip = computed(() =>
-    availableReferences.value.find((item) => item.id === baselineSettings.clipId),
-  );
   const savedReferenceId = (
     source: NonNullable<NonNullable<typeof progress.value>["metadata"]["deepmimic"]>,
   ) =>
@@ -463,7 +449,7 @@ export const TrainingPage = defineComponent(() => {
   const referenceName = (id: string) =>
     availableReferences.value.find((item) => item.id === id)?.name ?? id;
   const defaultPublicationName = computed(() => {
-    const checkpoint = previewCheckpoint.value;
+    const checkpoint = selectedCheckpoint.value;
     if (!checkpoint) return "";
     const hash = checkpoint.sha256.slice(0, 7);
     const round = selectedRound.value;
@@ -488,17 +474,15 @@ export const TrainingPage = defineComponent(() => {
   const hasPublishedPolicy = (name: string) => {
     const normalized = name.toLowerCase();
     return policies.value.some(
-      (policy) => policy.kind === "training" && policy.name.trim().toLowerCase() === normalized,
+      (policy) =>
+        (policy.kind === "training" || policy.kind === "teacher-training") &&
+        policy.name.trim().toLowerCase() === normalized,
     );
   };
   const publicationNameExists = computed(() => hasPublishedPolicy(chosenPublicationName.value));
   const restoreRecordingSettings = (value: Awaited<ReturnType<typeof commands.trainingStatus>>) => {
     const source = value?.metadata.deepmimic;
-    if (
-      !recordingSource.value ||
-      !source ||
-      source.trainingMethod === selectedTask.value?.baseline?.recipe
-    )
+    if (!recordingSource.value || !source || source.trainingMethod !== selectedTask.value?.recipe)
       return;
     clipId.value = savedReferenceId(source);
     const settings = recordedParameters(source);
@@ -515,44 +499,14 @@ export const TrainingPage = defineComponent(() => {
       restoreRecordingSettings(value);
   };
   watch(
-    [() => selectedRound.value?.record.runId, initializationMode, baselineOpen, publicationOpen],
+    [() => selectedRound.value?.record.runId, initializationMode, publicationOpen],
     ([, mode]) => {
       if (mode === "fresh" && restoredIterations !== undefined) {
         if (parameters.value.iterations === restoredIterations) parameters.value.iterations = "";
         restoredIterations = undefined;
       }
-      if (!baselineOpen.value && !publicationOpen.value && mode === "resume")
+      if (!publicationOpen.value && mode === "resume")
         restoreRecordingSettings(selectedRound.value?.progress ?? null);
-    },
-  );
-  const openBaseline = () => {
-    error.value = null;
-    const sourceRound = selectedRound.value;
-    baselineDefaults = {
-      clipId: clipId.value,
-      parameters: { ...parameters.value },
-    };
-    Object.assign(baselineSettings, {
-      ...baselineDefaults,
-      parameters: { ...baselineDefaults.parameters },
-    });
-    histories.baseline.experimentId = sourceRound?.record.experimentId ?? "";
-    histories.baseline.runId = sourceRound?.record.runId ?? "";
-    baselineOpen.value = true;
-  };
-  watch(
-    () => (baselineHistory.value ? selectedRound.value?.progress?.metadata.deepmimic : undefined),
-    (source) => {
-      if (!baselineHistory.value) return;
-      Object.assign(
-        baselineSettings,
-        source
-          ? {
-              clipId: savedReferenceId(source),
-              parameters: recordedParameters(source),
-            }
-          : { ...baselineDefaults, parameters: { ...baselineDefaults.parameters } },
-      );
     },
   );
   const refreshClips = async () => {
@@ -601,17 +555,7 @@ export const TrainingPage = defineComponent(() => {
     if (busy.value || loadingRounds.value || (roundsError.value && !initializationChoice.value))
       return;
     if (!machine || !taskInfo) return;
-    const asBaseline = baselineHistory.value;
-    const baseline = taskInfo.baseline;
-    if (
-      !asBaseline &&
-      initializationMode.value === "fresh" &&
-      isBaseline(baseline?.recipe, newExperimentId.value)
-    ) {
-      showMessage(`${baseline?.recipe}- 开头的训练 ID 用于基线对照。`, { type: "error" });
-      return;
-    }
-    if (!asBaseline && initializationMode.value === "fresh" && experimentConflict.value) {
+    if (initializationMode.value === "fresh" && experimentConflict.value) {
       showMessage(experimentConflict.value, { type: "error" });
       return;
     }
@@ -620,47 +564,29 @@ export const TrainingPage = defineComponent(() => {
       error.value = null;
       const parent = selectedRound.value;
       const checkpoint = parentCheckpoint.value;
-      const mode = asBaseline ? "fresh" : initializationMode.value;
+      const mode = initializationMode.value;
       if (mode !== "fresh" && (!parent || !checkpoint))
         throw new Error("所选任务没有可用的历史保存点");
       const args = ["run", "train", taskInfo.taskId];
-      let provenance = "";
-      if (taskInfo.source.kind === "script") {
+      if (taskInfo.source.kind === "script" && sourceScript.value.trim()) {
         const key = taskInfo.source.parameterKey;
         const rule = taskParameters.value.find((parameter) => parameter.key === key);
         if (!rule?.flag) throw new Error(`任务缺少参数 ${key}`);
-        const defaultPath = typeof rule.defaultValue === "string" ? rule.defaultValue : "";
-        const path = sourceScript.value.trim() || defaultPath;
-        if (!path) throw new Error(`请填写${taskInfo.source.label}`);
-        args.push(rule.flag, path);
-        provenance = `python-source:${path}`;
+        args.push(rule.flag, sourceScript.value);
       }
-      const fields = asBaseline ? baselineSettings.parameters : parameters.value;
-      const overrides: Record<string, number> = {};
-      for (const { key, kind, label, flag, minimum, maximum } of numericParameters.value) {
-        if (!fields[key]) continue;
-        const value = Number(fields[key]);
-        if (
-          !(kind === "integer" ? Number.isSafeInteger(value) : Number.isFinite(value)) ||
-          (minimum != null && value < minimum) ||
-          (maximum != null && value > maximum)
-        )
-          throw new Error(`${label}超出任务允许的${kind === "integer" ? "整数" : "数值"}范围`);
-        overrides[key] = value;
-        if (flag) args.push(flag, String(value));
+      for (const { key, flag, defaultValue } of choiceParameters.value) {
+        const field = parameters.value[key];
+        if (flag && field && field !== defaultValue) args.push(flag, field);
       }
-      let reference: Parameters<typeof commands.trainingStart>[0]["deepmimic"] = null;
-      const clip = asBaseline ? selectedBaselineClip.value : selectedClip.value;
+      for (const { key, flag } of numericParameters.value) {
+        const field = parameters.value[key];
+        if (flag && field) args.push(flag, field);
+      }
+      const clip = selectedClip.value;
       if (taskInfo.source.kind === "recording") {
         if (!clip) throw new Error(`请选择${taskInfo.source.label}`);
-        reference = {
-          clipId: clip.kind === "clip" ? clip.id : null,
-          recordingId: clip.kind === "recording" ? clip.recording_id : null,
-          numEnvs: overrides.num_envs ?? null,
-          iterations: overrides.iterations ?? null,
-          seed: overrides.seed ?? null,
-          baseline: asBaseline,
-        };
+        if (clip.kind === "clip") args.push(taskInfo.source.clipFlag, clip.id);
+        else args.push(taskInfo.source.recordingFlag, clip.recording_id);
       }
       sourceNoticeClosed.value = true;
       const started = await commands.trainingStart({
@@ -674,29 +600,16 @@ export const TrainingPage = defineComponent(() => {
               }
             : null,
         program: "uv",
-        args: reference ? [] : args,
+        args,
         virtualMachineId: machine.id,
         policyId: null,
-        experimentId:
-          asBaseline && baseline && clip && taskInfo.source.kind === "recording"
-            ? uniqueExperimentId(
-                `${baseline.recipe}-${recordingSlug(clip.recording_id, clip.name, taskInfo.source.nameSuffix)}`,
-                usedExperimentIds.value,
-              )
-            : mode === "fresh"
-              ? newExperimentId.value
-              : selectedExperimentId.value,
+        experimentId: mode === "fresh" ? newExperimentId.value : selectedExperimentId.value,
         replaceExistingExperiment:
-          !asBaseline && mode === "fresh" && canReplaceExperiment.value && replaceExperiment.value,
-        recipe: asBaseline && baseline ? baseline.recipe : taskInfo.recipe,
-        teacherMotionProvenance: provenance,
+          mode === "fresh" && canReplaceExperiment.value && replaceExperiment.value,
+        recipe: taskInfo.recipe,
+        teacherMotionProvenance: "",
         datasetPath: null,
-        deepmimic: reference,
       });
-      if (asBaseline) {
-        histories.baseline.experimentId = started.metadata.experimentId;
-        histories.baseline.runId = started.runId;
-      }
       if (store.state.training?.runId !== started.runId) store.applyTrainingProgress(started);
       await refreshRounds();
     } catch (reason) {
@@ -806,7 +719,7 @@ export const TrainingPage = defineComponent(() => {
   };
   const checkpointRequest = () => {
     const runId = selectedRound.value?.record.runId;
-    const checkpointId = previewCheckpoint.value?.id;
+    const checkpointId = selectedCheckpoint.value?.id;
     const virtualMachineId = previewMachine.value?.id;
     if (!runId || !checkpointId || !virtualMachineId) return null;
     return { runId, checkpointId, virtualMachineId };
@@ -814,7 +727,6 @@ export const TrainingPage = defineComponent(() => {
   const previewCandidate = async () => {
     const request = checkpointRequest();
     if (!request || !canPreview.value || previewing.value) return;
-    checkpointChoice.value = request.checkpointId;
     clearCandidatePreview();
     const epoch = previewEpoch;
     previewing.value = true;
@@ -852,18 +764,21 @@ export const TrainingPage = defineComponent(() => {
       addingTemporary.value = false;
     }
   };
-  watch([publicationOpen, baselineOpen, () => selectedRound.value?.record.runId], () => {
-    checkpointChoice.value = "";
+  watch([publicationOpen, () => selectedRound.value?.record.runId], () => {
     startChoice.value = "";
     previewMachineId.value = "";
     clearCandidatePreview();
   });
+  watch(
+    [() => selectedCheckpoint.value?.id, () => previewMachine.value?.id],
+    clearCandidatePreview,
+  );
   const publish = async () => {
     const parent = selectedRound.value;
-    const checkpoint = previewCheckpoint.value;
+    const checkpoint = selectedCheckpoint.value;
     const name = chosenPublicationName.value;
-    const appendTo = publicationTargetId.value || null;
-    if (publishing.value || !canPublish.value || !parent || !checkpoint || !name) return;
+    const appendTo = publicationTarget.value?.id ?? null;
+    if (publishing.value || !parent || !checkpoint || !name) return;
     publishing.value = true;
     error.value = null;
     publicationMessage.value = "";
@@ -934,10 +849,7 @@ export const TrainingPage = defineComponent(() => {
             <span>预览模拟机</span>
             <Select
               value={previewMachine.value?.id ?? ""}
-              onSelectionChange={(select) => {
-                previewMachineId.value = select.value;
-                clearCandidatePreview();
-              }}
+              onSelectionChange={(select) => (previewMachineId.value = select.value)}
             >
               {previewMachines.value.map((machine) => (
                 <option value={machine.id} key={machine.id}>
@@ -947,31 +859,7 @@ export const TrainingPage = defineComponent(() => {
             </Select>
           </label>
         )}
-        {!previewMachine.value && !selectedRound.value?.previewError && (
-          <p>
-            {previewModelKind.value
-              ? `请先创建 ${previewModelKind.value.toUpperCase()} 模拟机。`
-              : "没有与当前训练模型匹配的模拟机。"}
-          </p>
-        )}
-        {!!selectedRound.value?.checkpoints.length && (
-          <label>
-            <span>预览保存点</span>
-            <Select
-              value={previewCheckpoint.value?.id ?? ""}
-              onSelectionChange={(select) => {
-                checkpointChoice.value = select.value;
-                clearCandidatePreview();
-              }}
-            >
-              {selectedRound.value.checkpoints.map((checkpoint) => (
-                <option key={checkpoint.id} value={checkpoint.id}>
-                  第 {checkpoint.iteration} 次更新
-                </option>
-              ))}
-            </Select>
-          </label>
-        )}
+        {!previewMachine.value && <p>请先创建模拟机。</p>}
         {!!previewStarts.value.length && (
           <label>
             <span>起始姿势</span>
@@ -994,23 +882,20 @@ export const TrainingPage = defineComponent(() => {
     ) : null;
   const renderHistoryFields = (disabled: boolean) => (
     <>
-      {(experimentIds.value.length > 0 || baselineHistory.value) && (
+      {experimentIds.value.length > 0 && (
         <label>
           <span>训练历史</span>
           <Select
             value={selectedExperimentId.value}
             disabled={disabled || loadingRounds.value}
             onSelectionChange={(select) => {
-              const next = baselineHistory.value
-                ? select.value
-                : selectValue(select, selectedExperimentId.value);
+              const next = selectValue(select, selectedExperimentId.value);
               if (next === selectedExperimentId.value) return;
               currentHistory.value.experimentId = next;
               currentHistory.value.runId = "";
               formEpoch++;
             }}
           >
-            {baselineHistory.value && <option value="">新建基线</option>}
             {experimentIds.value.map((id) => (
               <option key={id} value={id}>
                 {id}
@@ -1040,22 +925,12 @@ export const TrainingPage = defineComponent(() => {
                   ? "读取训练历史失败"
                   : publicationOpen.value
                     ? "暂无可用的训练保存点"
-                    : baselineHistory.value
-                      ? "未选择历史轮次"
-                      : "当前模拟机没有匹配的历史轮次"}
+                    : "当前模拟机没有匹配的历史轮次"}
             </option>
           )}
           {historyRounds.value.map((round) => (
             <option key={round.record.runId} value={round.record.runId}>
               第 {round.record.round} 轮 ·{" "}
-              {baselineHistory.value &&
-                (isBaseline(
-                  selectedTask.value?.baseline?.recipe,
-                  round.record.experimentId,
-                  round.progress?.metadata.deepmimic?.trainingMethod,
-                )
-                  ? `${selectedTask.value?.baseline?.label} · `
-                  : "普通训练 · ")}
               {(progress.value?.runId === round.record.runId
                 ? progress.value.phase
                 : round.progress?.phase) ?? (round.checkpoints.length ? "已有保存点" : "未启动")}
@@ -1138,7 +1013,7 @@ export const TrainingPage = defineComponent(() => {
             </button>
             <button
               type="button"
-              disabled={addingTemporary.value || !previewCheckpoint.value || !previewMachine.value}
+              disabled={addingTemporary.value || !selectedCheckpoint.value || !previewMachine.value}
               onClick={() => void addTemporary()}
             >
               {addingTemporary.value ? "添加中…" : "临时添加到 ONNX"}
@@ -1152,20 +1027,6 @@ export const TrainingPage = defineComponent(() => {
             </button>
           </div>
           <div class={style.publicationActions}>
-            <button
-              type="button"
-              disabled={!round}
-              onClick={() => round && void openResult(round.record.runId)}
-            >
-              打开记录
-            </button>
-            <button
-              type="button"
-              disabled={loadingRounds.value}
-              onClick={() => void refreshRounds()}
-            >
-              刷新训练结果
-            </button>
             <button
               type="button"
               disabled={publishing.value}
@@ -1200,12 +1061,12 @@ export const TrainingPage = defineComponent(() => {
           )}
           {renderHistoryFields(publishing.value)}
           {renderPreviewSource()}
-          {!publicationWorkflow.value && !!round && (
+          {!!round && (
             <>
               <label>
                 <span>追加到</span>
                 <Select
-                  value={publicationTargetId.value}
+                  value={publicationTarget.value?.id ?? ""}
                   disabled={publishing.value || loadingPublicationTargets.value}
                   onSelectionChange={(select) => (publicationTargetId.value = select.value)}
                 >
@@ -1256,7 +1117,7 @@ export const TrainingPage = defineComponent(() => {
     );
   };
 
-  const renderParameters = (fields: typeof parameters.value) => (
+  const renderParameters = () => (
     <div class={style.parameters}>
       {numericParameters.value.map((rule) => (
         <label key={rule.key}>
@@ -1267,12 +1128,11 @@ export const TrainingPage = defineComponent(() => {
             max={rule.maximum ?? undefined}
             step={rule.kind === "number" ? "any" : "1"}
             placeholder={String(rule.defaultValue ?? "任务默认")}
-            value={fields[rule.key] ?? ""}
+            value={parameters.value[rule.key] ?? ""}
             disabled={busy.value}
             onInput={(event) => {
-              fields[rule.key] = inputValue(event);
-              if (fields === parameters.value && rule.key === "iterations")
-                restoredIterations = undefined;
+              parameters.value[rule.key] = inputValue(event);
+              if (rule.key === "iterations") restoredIterations = undefined;
             }}
           />
         </label>
@@ -1291,19 +1151,6 @@ export const TrainingPage = defineComponent(() => {
       </button>
     </div>
   );
-
-  const renderCurrentProgress = (asBaseline: boolean) => {
-    const current = progress.value;
-    if (!current || current.phase === "finished") return null;
-    const baseline = tasks.value.some((item) =>
-      isBaseline(
-        item.baseline?.recipe,
-        current.metadata.experimentId,
-        current.metadata.deepmimic?.trainingMethod,
-      ),
-    );
-    return baseline === asBaseline ? renderProgress(current) : null;
-  };
 
   const renderClipOptions = (id: string, available: boolean) => (
     <>
@@ -1360,46 +1207,6 @@ export const TrainingPage = defineComponent(() => {
     </div>
   );
 
-  const renderBaselinePage = () => (
-    <div class={style.content}>
-      <header class={style.header}>
-        <h2>基线对照</h2>
-        <div class={style.publicationActions}>
-          <button type="button" onClick={openPublication}>
-            策略发布
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              baselineOpen.value = false;
-              error.value = null;
-            }}
-          >
-            返回训练
-          </button>
-        </div>
-      </header>
-      <div class={style.form}>
-        {renderHistoryFields(preparing.value)}
-        {renderRecordingSource(
-          baselineSettings.clipId,
-          Boolean(selectedBaselineClip.value),
-          (id) => {
-            baselineSettings.clipId = id;
-            formEpoch++;
-          },
-        )}
-        <Checkbox label={selectedTask.value?.baseline?.label ?? "基线"} stacked checked disabled />
-        {renderParameters(baselineSettings.parameters)}
-        {renderTrainButton(
-          loadingRounds.value || !selectedMachine.value || !selectedBaselineClip.value,
-        )}
-      </div>
-      {error.value && <p class={style.error}>{error.value}</p>}
-      {renderCurrentProgress(true)}
-    </div>
-  );
-
   const renderTrainingForm = () => (
     <>
       {renderHistoryFields(preparing.value)}
@@ -1414,44 +1221,32 @@ export const TrainingPage = defineComponent(() => {
           />
         </label>
       )}
-      <label>
-        <span>训练规则</span>
-        <Select
-          value={initializationMode.value}
-          disabled={busy.value}
-          onSelectionChange={(select) => {
-            const value = selectValue(select, initializationMode.value);
-            if (value === "fresh" || value === "resume" || value === "adapt") {
-              initializationChoice.value = value;
-              formEpoch++;
-            }
-          }}
-        >
-          <option value="fresh">从头训练</option>
-          <option value="resume" disabled={!parentCheckpoint.value}>
-            继续训练（恢复完整训练状态）
-          </option>
-          <option value="adapt" disabled={!parentCheckpoint.value}>
-            适配（继承 actor，重置 critic 和优化器）
-          </option>
-        </Select>
-      </label>
+      {choiceParameters.value.map(({ key, label, defaultValue, choices, choiceLabels }) => {
+        const value = parameters.value[key] ?? String(defaultValue ?? "");
+        return (
+          <label key={key}>
+            <span>{label}</span>
+            <Select
+              value={value}
+              disabled={busy.value}
+              onSelectionChange={(element) => (parameters.value[key] = selectValue(element, value))}
+            >
+              {choices.map((choice) => (
+                <option key={choice} value={choice}>
+                  {choiceLabels[choice] ?? choice}
+                </option>
+              ))}
+            </Select>
+          </label>
+        );
+      })}
       {recordingSource.value &&
         renderRecordingSource(clipId.value, Boolean(selectedClip.value), (id) => {
           clipId.value = id;
           formEpoch++;
         })}
-      {initializationMode.value === "adapt" && (
-        <Checkbox
-          label="重置观测归一化统计"
-          stacked
-          checked={resetNormalization.value}
-          disabled={busy.value}
-          onChange={(checked) => (resetNormalization.value = checked)}
-        />
-      )}
       {roundsError.value && <p role="alert">读取训练历史失败：{roundsError.value}</p>}
-      {renderParameters(parameters.value)}
+      {renderParameters()}
       {initializationMode.value === "fresh" && (
         <div class={style.experimentName}>
           <label>
@@ -1476,12 +1271,67 @@ export const TrainingPage = defineComponent(() => {
           />
         </div>
       )}
+      <label>
+        <span>训练规则</span>
+        <Select
+          value={initializationMode.value}
+          disabled={busy.value}
+          onSelectionChange={(select) => {
+            const value = selectValue(select, initializationMode.value);
+            if (value === "fresh" || value === "resume" || value === "adapt") {
+              initializationChoice.value = value;
+              formEpoch++;
+            }
+          }}
+        >
+          <option value="fresh">从头训练</option>
+          <option value="resume" disabled={!parentCheckpoint.value}>
+            继续训练（恢复完整训练状态）
+          </option>
+          <option value="adapt" disabled={!parentCheckpoint.value}>
+            适配（继承 actor，重置 critic 和优化器）
+          </option>
+        </Select>
+      </label>
+      {initializationMode.value === "adapt" && (
+        <Checkbox
+          label="重置观测归一化统计"
+          stacked
+          checked={resetNormalization.value}
+          disabled={busy.value}
+          onChange={(checked) => (resetNormalization.value = checked)}
+        />
+      )}
       {renderTrainButton(
         loadingRounds.value ||
           (!!roundsError.value && !initializationChoice.value) ||
           (initializationMode.value !== "fresh" && !parentCheckpoint.value) ||
           !selectedMachine.value ||
           (!!recordingSource.value && !selectedClip.value),
+      )}
+      {randomizationParameters.value.length > 0 && (
+        <section class={style.randomizationParameters} aria-label="域随机化参数">
+          <h3>域随机化参数</h3>
+          <p
+            class={[
+              style.randomizationStatus,
+              randomizationEnabled.value && style.randomizationEnabled,
+            ]}
+            aria-live="polite"
+          >
+            {randomizationEnabled.value
+              ? "随机化的基础种子，将与并行环境数共同决定如何进行随机分配。"
+              : "关闭随机化"}
+          </p>
+          <dl>
+            {randomizationParameters.value.map(({ key, label, minimum, maximum, unit }) => (
+              <div key={key}>
+                <dt>{label}</dt>
+                <dd>{`${minimum}–${maximum}${unit ? ` ${unit}` : ""}`}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
       )}
     </>
   );
@@ -1491,20 +1341,6 @@ export const TrainingPage = defineComponent(() => {
       <header class={style.header}>
         <h2>{selectedMachine.value?.name ?? "未选择模拟机"}</h2>
         <div class={style.publicationActions}>
-          {selectedTask.value?.baseline && (
-            <button
-              type="button"
-              disabled={
-                loadingTraining.value ||
-                !!taskLoadError.value ||
-                loadingClips.value ||
-                loadingRounds.value
-              }
-              onClick={openBaseline}
-            >
-              基线对照
-            </button>
-          )}
           <button type="button" disabled={!loadedRounds.value} onClick={openPublication}>
             策略发布
           </button>
@@ -1550,7 +1386,7 @@ export const TrainingPage = defineComponent(() => {
       {!loadingTraining.value && !taskLoadError.value && (
         <>
           {error.value && <p class={style.error}>{error.value}</p>}
-          {renderCurrentProgress(false)}
+          {progress.value && progress.value.phase !== "finished" && renderProgress(progress.value)}
         </>
       )}
     </div>
@@ -1575,19 +1411,10 @@ export const TrainingPage = defineComponent(() => {
       />
       <section
         class={style.trainingPage}
-        aria-label={
-          publicationOpen.value ? "策略发布" : baselineOpen.value ? "基线对照" : "本地训练"
-        }
+        aria-label={publicationOpen.value ? "策略发布" : "本地训练"}
       >
-        <ScrollArea
-          fill
-          key={publicationOpen.value ? "publication" : baselineOpen.value ? "baseline" : "training"}
-        >
-          {publicationOpen.value
-            ? renderPublicationPage()
-            : baselineOpen.value
-              ? renderBaselinePage()
-              : renderTrainingPage()}
+        <ScrollArea fill key={publicationOpen.value ? "publication" : "training"}>
+          {publicationOpen.value ? renderPublicationPage() : renderTrainingPage()}
         </ScrollArea>
       </section>
     </>

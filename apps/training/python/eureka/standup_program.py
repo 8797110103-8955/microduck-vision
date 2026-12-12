@@ -1,27 +1,39 @@
 """Load and snapshot single-file Eureka rewards with replayable inputs."""
 
-from dataclasses import dataclass
-from functools import lru_cache
 import hashlib
 import inspect
 import json
 import math
-from pathlib import Path
 import sys
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 from types import ModuleType
 
-from training.runtime import verify_snapshot, write_snapshot
 from eureka.standup_reward import FIXED_REWARD, RewardRecipe, parse_recipe, reward_config
 from eureka.startup_phase import FirstSupportTransfer, StartupPhase
-from eureka.walk_progress import MIN_HEIGHT_M, MAX_TILT_RAD, WALK_SIGNALS, WalkProgress
-
+from eureka.walk_progress import MAX_TILT_RAD, MIN_HEIGHT_M, WALK_SIGNALS, WalkProgress
+from training.runtime import verify_snapshot, write_snapshot
 
 SOURCE_FILE = "reward-program.py"
 SIGNALS = (
-    "height_m", "start_height_m", "previous_height_m", "tilt_rad",
-    "left_sole", "right_sole", "other_ground_contact",
-    "forward_m_s", "lateral_m_s", "vertical_m_s", "roll_rate_rad_s", "pitch_rate_rad_s", "yaw_rate_rad_s",
-    "command_forward_m_s", "command_lateral_m_s", "command_yaw_rate_rad_s", "action_delta_squared",
+    "height_m",
+    "start_height_m",
+    "previous_height_m",
+    "tilt_rad",
+    "left_sole",
+    "right_sole",
+    "other_ground_contact",
+    "forward_m_s",
+    "lateral_m_s",
+    "vertical_m_s",
+    "roll_rate_rad_s",
+    "pitch_rate_rad_s",
+    "yaw_rate_rad_s",
+    "command_forward_m_s",
+    "command_lateral_m_s",
+    "command_yaw_rate_rad_s",
+    "action_delta_squared",
 )
 START_HEADING_SIGNALS = ("heading_alignment", "start_forward_m_s")
 LAUNCH_ACTION_SIGNALS = ("episode_step", *(f"launch_action_{index}" for index in range(14)))
@@ -31,8 +43,12 @@ BODY_ACTION_REGIONS = {
     "head_neck": ("neck_pitch", "head_pitch", "head_yaw", "head_roll"),
 }
 BODY_ACTION_DELTA_SIGNALS = tuple(f"{region}_action_delta_squared" for region in BODY_ACTION_REGIONS)
-STARTUP_PHASE_SIGNALS = ("startup_phase", "start_lateral_m_s", "start_heading_error_rad",
-                         "previous_start_heading_error_rad")
+STARTUP_PHASE_SIGNALS = (
+    "startup_phase",
+    "start_lateral_m_s",
+    "start_heading_error_rad",
+    "previous_start_heading_error_rad",
+)
 SUPPORT_TRANSFER_SIGNALS = ("left_sole_load_ratio", "right_sole_load_ratio", "first_support_transfer")
 
 
@@ -61,22 +77,27 @@ def load_program(path, source):
     previous = sys.modules.get(name)
     sys.modules[name] = module
     try:
-        exec(compile(source, str(path), "exec"), module.__dict__)
+        exec(compile(source, str(path), "exec"), module.__dict__)  # noqa: S102 - the selected reward is Python code
         terms = getattr(module, "REWARD_TERMS", ())
-        if (not isinstance(terms, tuple) or not terms
-                or any(not isinstance(term, str) or not term.isidentifier() for term in terms)
-                or len(set(terms)) != len(terms)):
+        if (
+            not isinstance(terms, tuple)
+            or not terms
+            or any(not isinstance(term, str) or not term.isidentifier() for term in terms)
+            or len(set(terms)) != len(terms)
+        ):
             raise ValueError("REWARD_TERMS must be a nonempty tuple of unique Python identifiers")
         evaluate = getattr(module, "evaluate", None)
         if not callable(evaluate):
-            raise ValueError("reward module must define evaluate(signals, parameters)")
+            raise TypeError("reward module must define evaluate(signals, parameters)")
         inspect.signature(evaluate).bind({}, {})
         extra_signals = []
-        for flag, columns in (("USE_START_HEADING", START_HEADING_SIGNALS),
-                              ("USE_LAUNCH_ACTIONS", LAUNCH_ACTION_SIGNALS),
-                              ("USE_BODY_ACTION_DELTAS", BODY_ACTION_DELTA_SIGNALS),
-                              ("USE_STARTUP_PHASE", STARTUP_PHASE_SIGNALS),
-                              ("USE_SUPPORT_TRANSFER", SUPPORT_TRANSFER_SIGNALS)):
+        for flag, columns in (
+            ("USE_START_HEADING", START_HEADING_SIGNALS),
+            ("USE_LAUNCH_ACTIONS", LAUNCH_ACTION_SIGNALS),
+            ("USE_BODY_ACTION_DELTAS", BODY_ACTION_DELTA_SIGNALS),
+            ("USE_STARTUP_PHASE", STARTUP_PHASE_SIGNALS),
+            ("USE_SUPPORT_TRANSFER", SUPPORT_TRANSFER_SIGNALS),
+        ):
             enabled = getattr(module, flag, False)
             if type(enabled) is not bool:
                 raise ValueError(f"{flag} must be a bool")
@@ -133,31 +154,51 @@ def select_reward(path, step_dt, *, startup_forward_m_s=None):
                 raise ValueError("startup training requires a Python reward program")
             recipe = parse_recipe(document)
             return RewardSelection(reward_config(recipe, step_dt), recipe)
-        if (not document.keys() <= {"module", "parameters"} or not isinstance(document["module"], str)
-                or not document["module"] or not isinstance(document.get("parameters", {}), dict)):
+        if (
+            not document.keys() <= {"module", "parameters"}
+            or not isinstance(document["module"], str)
+            or not document["module"]
+            or not isinstance(document.get("parameters", {}), dict)
+        ):
             raise ValueError("Eureka Python rewards require a module path and optional parameters object")
         module = path.parent / document["module"]
         parameters = document.get("parameters", {})
+    return select_program(module, parameters, step_dt, startup_forward_m_s=startup_forward_m_s)
+
+
+def select_program(module, parameters, step_dt, *, startup_forward_m_s, reward_id=None):
     if module.suffix.lower() != ".py":
         raise ValueError("Eureka reward module must be a .py file")
     module = module.resolve()
     source = module.read_bytes()
     terms, _, extra_signals = load_program(module, source)
     config = {
-        "version": 1, "kind": "python", "module": SOURCE_FILE, "module_sha256": digest(source),
-        "parameters": parameters, "terms": list(terms),
+        "version": 1,
+        "kind": "python",
+        "module": SOURCE_FILE,
+        "module_sha256": digest(source),
+        "parameters": parameters,
+        "terms": list(terms),
         "signals": list(signal_columns(startup_forward_m_s is not None, extra_signals)),
-        "scale_by_dt": True, "step_dt_s": step_dt,
+        "scale_by_dt": True,
+        "step_dt_s": step_dt,
     }
     if startup_forward_m_s is not None:
         config["startup_forward_m_s"] = startup_forward_m_s
+    if reward_id is not None:
+        config["reward"] = reward_id
     config["sha256"] = digest(json.dumps(config, sort_keys=True, allow_nan=False).encode())
     return RewardSelection(config, source=source)
 
 
 def load_snapshot(directory, config):
-    if (config["version"] != 1 or config["module"] != SOURCE_FILE
-            or config["scale_by_dt"] is not True or not math.isfinite(config["step_dt_s"]) or config["step_dt_s"] <= 0):
+    if (
+        config["version"] != 1
+        or config["module"] != SOURCE_FILE
+        or config["scale_by_dt"] is not True
+        or not math.isfinite(config["step_dt_s"])
+        or config["step_dt_s"] <= 0
+    ):
         raise ValueError("unsupported Eureka reward module snapshot")
     path = Path(directory) / SOURCE_FILE
     source = path.read_bytes()
@@ -192,8 +233,12 @@ def compute_terms(evaluate, terms, inputs, parameters, columns=SIGNALS):
     if not isinstance(result, dict) or result.keys() != set(terms):
         raise ValueError("Eureka evaluate must return exactly the declared reward terms")
     for name, values in result.items():
-        if (not isinstance(values, torch.Tensor) or values.shape != inputs.shape[:-1]
-                or values.device != inputs.device or values.dtype != inputs.dtype):
+        if (
+            not isinstance(values, torch.Tensor)
+            or values.shape != inputs.shape[:-1]
+            or values.device != inputs.device
+            or values.dtype != inputs.dtype
+        ):
             raise ValueError(f"Eureka reward term {name!r} must return one tensor value per environment")
     output = torch.stack([result[name] for name in terms], dim=-1)
     if not torch.isfinite(output).all():
@@ -204,9 +249,18 @@ def compute_terms(evaluate, terms, inputs, parameters, columns=SIGNALS):
 def reward_terms(directory, config):
     from mjlab.managers import RewardTermCfg
 
-    return {name: RewardTermCfg(func=reward_rate, weight=1.0, params={
-        "directory": str(directory), "configuration": config, "component": i,
-    }) for i, name in enumerate(config["terms"])}
+    return {
+        name: RewardTermCfg(
+            func=reward_rate,
+            weight=1.0,
+            params={
+                "directory": str(directory),
+                "configuration": config,
+                "component": i,
+            },
+        )
+        for i, name in enumerate(config["terms"])
+    }
 
 
 def reward_rate(env, directory, configuration, component):
@@ -227,15 +281,24 @@ def reward_rate(env, directory, configuration, component):
         delta_squared = (actions.action - actions.prev_action).square()
         rate = delta_squared.mean(-1)
         velocity = robot.root_link_lin_vel_b
-        inputs = torch.cat((
-            torch.stack((height, env._standup_initial_z, env._standup_previous_height, tilt, left, right, other), dim=1),
-            velocity, robot.root_link_ang_vel_b, env.command_manager.get_command("twist"), rate[:, None],
-        ), dim=1)
+        inputs = torch.cat(
+            (
+                torch.stack(
+                    (height, env._standup_initial_z, env._standup_previous_height, tilt, left, right, other), dim=1
+                ),
+                velocity,
+                robot.root_link_ang_vel_b,
+                env.command_manager.get_command("twist"),
+                rate[:, None],
+            ),
+            dim=1,
+        )
         if "startup_forward_m_s" in configuration:
             if not hasattr(env, "_eureka_walk_progress"):
                 env._eureka_walk_progress = WalkProgress(height, env.step_dt)
-            gait = env._eureka_walk_progress.observe(env.episode_length_buf, env.max_episode_length,
-                                                    height, tilt, left, right, other, velocity[:, 0])
+            gait = env._eureka_walk_progress.observe(
+                env.episode_length_buf, env.max_episode_length, height, tilt, left, right, other, velocity[:, 0]
+            )
             inputs = torch.cat((inputs, torch.stack(gait, dim=1)), dim=1)
         if START_HEADING_SIGNALS[0] in configuration["signals"]:
             initial = env._standup_initial_heading
@@ -250,11 +313,11 @@ def reward_rate(env, directory, configuration, component):
             if not hasattr(env, "_eureka_body_action_channels"):
                 names = actions.get_term("joint_pos").target_names
                 env._eureka_body_action_channels = tuple(
-                    torch.tensor(indices, device=delta_squared.device)
-                    for indices in body_action_channels(names)
+                    torch.tensor(indices, device=delta_squared.device) for indices in body_action_channels(names)
                 )
-            regional_rates = [delta_squared.index_select(-1, indices).mean(-1)
-                              for indices in env._eureka_body_action_channels]
+            regional_rates = [
+                delta_squared.index_select(-1, indices).mean(-1) for indices in env._eureka_body_action_channels
+            ]
             inputs = torch.cat((inputs, torch.stack(regional_rates, dim=1)), dim=1)
         if STARTUP_PHASE_SIGNALS[0] in configuration["signals"]:
             step = env.episode_length_buf
@@ -280,15 +343,21 @@ def reward_rate(env, directory, configuration, component):
             transfer = env._eureka_support_transfer.observe(env.episode_length_buf, left_load, right_load)
             inputs = torch.cat((inputs, load, transfer[:, None]), dim=1)
         env._eureka_reward_values = compute_terms(
-            env._eureka_reward_evaluate, configuration["terms"], inputs, configuration["parameters"], configuration["signals"],
+            env._eureka_reward_evaluate,
+            configuration["terms"],
+            inputs,
+            configuration["parameters"],
+            configuration["signals"],
         )
         env._eureka_reward_inputs = inputs
         trace = env.cfg.recorders.get("standup_reward_trace")
         count = trace.params["env_count"] if trace is not None else 0
         if count:
             env._eureka_reward_trace = (
-                env._standup_active_cases[:count].clone(), env.reset_buf[:count].clone(),
-                env.obs_buf["actor"][:count].clone(), actions.action[:count].clone(),
+                env._standup_active_cases[:count].clone(),
+                env.reset_buf[:count].clone(),
+                env.obs_buf["actor"][:count].clone(),
+                actions.action[:count].clone(),
                 env.scene["robot"].actuators[0].recent_applied_targets().flatten(1).clone(),
             )
         env._standup_previous_height.copy_(height)

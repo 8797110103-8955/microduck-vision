@@ -12,7 +12,7 @@ use crate::platform::lifecycle::training_events;
 use crate::runtime::policy::catalog as policy;
 use crate::runtime::session::state::DesktopState;
 use crate::types::{
-    ModelKindKey, SceneInfo, TeacherEvaluationInput, TrainingFrame, TrainingPhase,
+    DeepMimicTrainingProvenance, ModelKindKey, SceneInfo, TeacherEvaluationInput, TrainingFrame, TrainingPhase,
     TrainingPolicyLayout, TrainingProgress, TrainingRunMetadata, TrainingSources, TrainingStartInput,
 };
 use microduck_body_runtime::models::assets::OfficialAssets;
@@ -52,19 +52,12 @@ impl TrainingFrameSource {
     }
 }
 
-pub(crate) enum HeadlessPlan {
-    File(PathBuf),
-    Inline(serde_json::Value),
-}
-
-fn prepare_rl_command(
-    state: &DesktopState,
-    input: &TrainingStartInput,
-    working_dir: &Path,
-    result_dir: &Path,
-    plan: Option<HeadlessPlan>,
-) -> Result<(ProcessCommand, Option<TrainingFrameSource>), String> {
-    prepare_mjlab_command(state, input, working_dir, result_dir, "run", plan)
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DescribedRunMetadata {
+    recipe: String,
+    teacher_motion_provenance: String,
+    deepmimic: Option<DeepMimicTrainingProvenance>,
 }
 
 fn prepare_mjlab_command(
@@ -73,31 +66,17 @@ fn prepare_mjlab_command(
     working_dir: &Path,
     result_dir: &Path,
     operation: &str,
-    walking_plan: Option<HeadlessPlan>,
+    desktop: bool,
+    metadata: &mut TrainingRunMetadata,
 ) -> Result<(ProcessCommand, Option<TrainingFrameSource>), String> {
-    let reference = super::reference_input::resolve(state, input)?;
-    let arguments = reference
-        .as_ref()
-        .map(|source| source.arguments())
-        .transpose()?;
-    let mut mjlab = MjlabRun::new(
-        &input.program,
-        arguments.as_deref().unwrap_or(&input.args),
-        working_dir,
-        result_dir,
-    )?;
-    match walking_plan {
-        Some(HeadlessPlan::File(path)) => mjlab.option("--deepmimic-plan", path.into_os_string()),
-        Some(HeadlessPlan::Inline(document)) => mjlab.option(
-            "--deepmimic-inline-plan",
-            serde_json::to_string_pretty(&document).map_err(|error| error.to_string())?,
-        ),
-        None => {}
-    }
+    let mut mjlab = MjlabRun::new(&input.program, &input.args, working_dir, result_dir)?;
     let machine = crate::runtime::machines::machine_resolution::virtual_machine(
         state,
         &input.virtual_machine_id,
     )?;
+    if desktop {
+        mjlab.option("--client", "desktop");
+    }
     mjlab.option("--application-root", std::env::current_dir().map_err(|error| error.to_string())?);
     if let Some(config) = &state.config_dir {
         mjlab.option("--native-config", std::path::absolute(config).map_err(|error| error.to_string())?);
@@ -122,6 +101,18 @@ fn prepare_mjlab_command(
         .transpose()
         .map_err(|error| format!("MJLab 训练输入摘要无效：{error}"))?;
     described.remove("training_parameters");
+    let run_arguments = described
+        .remove("run_arguments")
+        .map(serde_json::from_value::<Vec<String>>)
+        .transpose()
+        .map_err(|error| format!("Python 返回的启动参数无效：{error}"))?
+        .unwrap_or_default();
+    let run_metadata = described
+        .remove("run_metadata")
+        .map(serde_json::from_value::<Option<DescribedRunMetadata>>)
+        .transpose()
+        .map_err(|error| format!("Python 返回的训练来源无效：{error}"))?
+        .flatten();
     let training_sources = described
         .remove("training_sources")
         .and_then(|value| serde_json::from_value::<TrainingSources>(value).ok());
@@ -181,6 +172,7 @@ fn prepare_mjlab_command(
                 .collect::<Vec<_>>()
         });
     let mut command = mjlab.command(operation, &environment, body_names.as_deref())?;
+    command.args(run_arguments);
     if let Some(digest) = training_inputs_sha256 {
         command.arg("--described-input-sha256").arg(digest);
     }
@@ -197,6 +189,11 @@ fn prepare_mjlab_command(
     {
         let _ = super::rounds::record_sources(result_dir, &sources);
     }
+    if let Some(described) = run_metadata {
+        metadata.recipe = described.recipe;
+        metadata.teacher_motion_provenance = described.teacher_motion_provenance;
+        metadata.deepmimic = described.deepmimic;
+    }
     Ok((command, preview))
 }
 pub(crate) fn training_metadata(
@@ -204,7 +201,6 @@ pub(crate) fn training_metadata(
     input: &TrainingStartInput,
     run_id: &str,
 ) -> Result<TrainingRunMetadata, String> {
-    let reference = super::reference_input::resolve(state, input)?;
     let machine = state
         .virtual_machines
         .lock()
@@ -275,10 +271,7 @@ pub(crate) fn training_metadata(
         )
     };
     Ok(TrainingRunMetadata {
-        deepmimic: reference
-            .as_ref()
-            .map(|source| source.provenance(state.config_dir.as_deref()))
-            .transpose()?,
+        deepmimic: None,
         experiment_id: input
             .experiment_id
             .as_deref()
@@ -293,15 +286,8 @@ pub(crate) fn training_metadata(
         policy_layout,
         servo_profile: machine.servo_model,
         model_kind: Some(machine.model_kind),
-        recipe: reference
-            .as_ref()
-            .map(|source| source.options.method())
-            .unwrap_or(input.recipe.trim())
-            .to_owned(),
-        teacher_motion_provenance: reference
-            .as_ref()
-            .map(|source| source.source())
-            .unwrap_or_else(|| input.teacher_motion_provenance.trim().to_owned()),
+        recipe: input.recipe.trim().to_owned(),
+        teacher_motion_provenance: input.teacher_motion_provenance.trim().to_owned(),
     })
 }
 fn persist_training_progress(progress: &TrainingProgress) {
@@ -458,7 +444,7 @@ pub(crate) fn start(
     if input.recipe.trim().is_empty() {
         return Err("训练 recipe 不能为空".into());
     }
-    if input.deepmimic.is_none() && input.teacher_motion_provenance.trim().is_empty() {
+    if input.dataset_path.is_some() && input.teacher_motion_provenance.trim().is_empty() {
         return Err("训练 teacher/motion provenance 不能为空".into());
     }
     ensure_process_idle(state)?;
@@ -498,7 +484,7 @@ fn start_round(
     run_id: String,
     metadata: TrainingRunMetadata,
 ) -> Result<TrainingProgress, String> {
-    let starting = allocate_round(state, &mut input, run_id, metadata)?;
+    let mut starting = allocate_round(state, &mut input, run_id, metadata)?;
     let result_dir = PathBuf::from(&starting.result_dir);
     let prepared: Result<(ProcessCommand, Option<TrainingFrameSource>), String> = (|| {
         if let Some(dataset) = &input.dataset_path {
@@ -513,7 +499,9 @@ fn start_round(
                 None,
             ))
         } else {
-            prepare_rl_command(state, &input, working_dir, &result_dir, None)
+            prepare_mjlab_command(
+                state, &input, working_dir, &result_dir, "run", true, &mut starting.metadata,
+            )
         }
     })();
     let (command, preview) = match prepared {
@@ -556,24 +544,13 @@ fn allocate_round(
 }
 
 /// Headless training uses the same validated inputs, round layout and worker as the desktop.
-pub(crate) fn run_cli(
-    config: &Path,
-    mut input: TrainingStartInput,
-    plan: Option<HeadlessPlan>,
-) -> Result<(), String> {
+pub(crate) fn run_cli(config: &Path, mut input: TrainingStartInput) -> Result<(), String> {
     let config = std::path::absolute(config).map_err(|error| error.to_string())?;
     if !config.is_dir() {
         return Err(format!("训练配置目录不存在：{}", config.display()));
     }
-    let standup = input.args.get(2).is_some_and(|id| id == super::rounds::EUREKA_TASK);
     if input.program != "uv" || input.replace_existing_experiment || input.dataset_path.is_some() {
         return Err("命令行策略训练需要使用 uv 和训练轮次请求".into());
-    }
-    if standup && (input.deepmimic.is_some() || plan.is_some()) {
-        return Err("起立任务请使用 Eureka 数据源脚本".into());
-    }
-    if plan.is_some() && !input.deepmimic.as_ref().is_some_and(|options| !options.baseline) {
-        return Err("行走计划需要 DeepMimic 模仿训练".into());
     }
     let state = DesktopState::try_new(Some(config))?;
     let working_dir = microduck_training::bundle::project()?;
@@ -589,7 +566,7 @@ pub(crate) fn run_cli(
         "{}",
         serde_json::to_string(&progress).map_err(|error| error.to_string())?
     );
-    let result = run_headless(&state, &input, &working_dir, plan, &mut progress);
+    let result = run_headless(&state, &input, &working_dir, &mut progress);
     if let Err(error) = &result {
         progress.phase = TrainingPhase::Failed;
         progress.message = error.clone();
@@ -616,11 +593,12 @@ fn run_headless(
     state: &DesktopState,
     input: &TrainingStartInput,
     working_dir: &Path,
-    plan: Option<HeadlessPlan>,
     progress: &mut TrainingProgress,
 ) -> Result<(), String> {
     let directory = PathBuf::from(&progress.result_dir);
-    let (mut command, _) = prepare_rl_command(state, input, working_dir, &directory, plan)?;
+    let (mut command, _) = prepare_mjlab_command(
+        state, input, working_dir, &directory, "run", false, &mut progress.metadata,
+    )?;
     let mut stdout = std::io::BufWriter::new(
         std::fs::File::create(directory.join("stdout.log")).map_err(|error| error.to_string())?,
     );
@@ -705,7 +683,6 @@ pub(crate) fn start_teacher_evaluation(
         recipe: "teacher-evaluation".into(),
         teacher_motion_provenance: input.teacher_policy_id.clone(),
         dataset_path: None,
-        deepmimic: None,
     };
     let result_dir =
         super::rounds::allocate(state.config_dir.as_deref(), &mut evaluation_input, &run_id)?;
@@ -769,7 +746,7 @@ fn prepare_teacher_evaluation(
     });
     let spec = install_evaluation(result_dir, &spec_data)?;
     let working_dir = microduck_training::bundle::project()?;
-    let metadata = TrainingRunMetadata {
+    let mut metadata = TrainingRunMetadata {
         deepmimic: None,
         experiment_id: run_id.to_owned(),
         body_template_id: identity.id,
@@ -801,7 +778,6 @@ fn prepare_teacher_evaluation(
         recipe: metadata.recipe.clone(),
         teacher_motion_provenance: metadata.teacher_motion_provenance.clone(),
         dataset_path: None,
-        deepmimic: None,
     };
     let (mut command, preview) = prepare_mjlab_command(
         state,
@@ -809,7 +785,8 @@ fn prepare_teacher_evaluation(
         &working_dir,
         result_dir,
         "evaluate-teacher",
-        None,
+        true,
+        &mut metadata,
     )?;
     command
         .arg("--teacher-spec")

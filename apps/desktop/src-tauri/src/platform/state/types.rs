@@ -1,9 +1,7 @@
 pub use microduck_training::tasks::TaskConfiguration;
 use serde::{Deserialize, Serialize};
 
-pub use microduck_training::deepmimic::{
-    TrainingOptions as DeepMimicTrainingOptions, TrainingProvenance as DeepMimicTrainingProvenance,
-};
+pub use microduck_training::deepmimic::TrainingProvenance as DeepMimicTrainingProvenance;
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -307,8 +305,6 @@ pub struct TrainingStartInput {
     pub teacher_motion_provenance: String,
     #[serde(default)]
     pub dataset_path: Option<String>,
-    #[serde(default)]
-    pub deepmimic: Option<DeepMimicTrainingOptions>,
 }
 
 #[derive(Debug, Clone, Deserialize, specta::Type)]

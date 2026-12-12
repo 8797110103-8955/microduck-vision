@@ -1,11 +1,10 @@
 """List the tasks registered by the pinned project and the application."""
 
+import argparse
 import json
 import sys
-import argparse
 from contextlib import redirect_stdout
 from importlib import import_module
-
 
 _PROVIDERS = {
     "Microduck-DeepMimic-Velstand-Flat-v1": ("deepmimic", "register_tasks"),
@@ -23,10 +22,15 @@ def training_method(task_id):
     return import_module(f"{package}.run") if package else None
 
 
+def task_randomization(task_id):
+    package = application_package(task_id)
+    return import_module(f"{package}.task").RANDOMIZATION if package else ()
+
+
 def register_application_tasks(task_id=None):
-    import mjlab  # Initialize MJLab before explicitly loading the pinned extension.
-    import mjlab_microduck.tasks  # Registers the locked vendor tasks if discovery did not.
     from mjlab.tasks.registry import list_tasks
+
+    import_module("mjlab_microduck.tasks")  # Register the pinned tasks when discovery did not.
 
     selected = _PROVIDERS.get(task_id)
     providers = _PROVIDERS.items() if task_id is None else ()
@@ -81,6 +85,7 @@ def main():
 def task_configuration(task_id):
     register_application_tasks(task_id)
     from mjlab.tasks.registry import load_env_cfg, load_runner_cls
+
     from training.parameters import registered_options
     from training.runtime import describe_value, task_config
 
@@ -107,6 +112,7 @@ def task_configuration(task_id):
         "play": environment(load_env_cfg(task_id, play=True)),
         "rlJson": json.dumps(describe_value(agent), indent=2, allow_nan=False),
         "parameters": registered_options(cfg, method),
+        "randomization": task_randomization(task_id),
     }
 
 

@@ -2,7 +2,6 @@
 
 import math
 
-
 WALK_SIGNALS = ("alternating_support", "regained_support", "walking_complete")
 TAIL_SECONDS = 2
 MIN_HEIGHT_M = 0.095
@@ -32,8 +31,13 @@ class WalkProgress:
         reset_support = first | first_tail
         for field in (self.foot, self.streak, self.last_foot):
             field.masked_fill_(reset_support, 0)
-        for field in (self.regained, self.steps_healthy, self.tail_switches,
-                      self.last_tail_switch, self.tail_forward_sum):
+        for field in (
+            self.regained,
+            self.steps_healthy,
+            self.tail_switches,
+            self.last_tail_switch,
+            self.tail_forward_sum,
+        ):
             field.masked_fill_(first, 0)
 
         sole = left.long() - right.long()
@@ -50,7 +54,11 @@ class WalkProgress:
         self.tail_switches.add_(tail & switched)
         self.last_tail_switch.copy_(step.where(tail & switched, self.last_tail_switch))
         self.tail_forward_sum.add_(forward.where(tail, 0.0))
-        complete = ((step >= horizon) & (self.steps_healthy == self.tail_steps) & (self.tail_switches >= 3)
-                    & (step - self.last_tail_switch <= self.max_steps_since_switch)
-                    & (self.tail_forward_sum >= self.tail_steps * MIN_FORWARD_M_S))
+        complete = (
+            (step >= horizon)
+            & (self.steps_healthy == self.tail_steps)
+            & (self.tail_switches >= 3)
+            & (step - self.last_tail_switch <= self.max_steps_since_switch)
+            & (self.tail_forward_sum >= self.tail_steps * MIN_FORWARD_M_S)
+        )
         return switched, self.regained, complete

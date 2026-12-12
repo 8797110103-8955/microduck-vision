@@ -3,9 +3,10 @@
 import argparse
 import json
 import math
-from pathlib import Path
 import subprocess
 import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 def write_json(path, payload):
@@ -33,9 +34,13 @@ class Reviews:
         runner.save(str(checkpoint))
         review_file = self.directory / f"{percent:03}.json"
         payload = {
-            "run_id": self.run_id, "checkpoint_id": checkpoint.stem, "stage": stage,
-            "progress_percent": percent, "iterations_completed": completed,
-            "planned_iterations": self.iterations, "needs_decision": self.hold and percent < 100,
+            "run_id": self.run_id,
+            "checkpoint_id": checkpoint.stem,
+            "stage": stage,
+            "progress_percent": percent,
+            "iterations_completed": completed,
+            "planned_iterations": self.iterations,
+            "needs_decision": self.hold and percent < 100,
             "review_file": str(review_file),
         }
         write_json(review_file, payload)
@@ -74,11 +79,17 @@ def evaluate(review_file, executable, config, bundle, machine):
 
     review = json.loads(review_file.read_bytes())
     request = review_file.with_name(f"{review_file.stem}-preview-request.json")
-    write_json(request, {
-        "runId": review["run_id"], "checkpointId": review["checkpoint_id"], "virtualMachineId": machine,
-    })
-    process = subprocess.run([executable, "--training-preview", config, request],
-                             capture_output=True, encoding="utf-8", check=True)
+    write_json(
+        request,
+        {
+            "runId": review["run_id"],
+            "checkpointId": review["checkpoint_id"],
+            "virtualMachineId": machine,
+        },
+    )
+    process = subprocess.run(
+        [executable, "--training-preview", config, request], capture_output=True, encoding="utf-8", check=True
+    )
     preview = Path(json.loads(process.stdout)["logPath"])
     result = {**review, **compare(bundle, preview), "preview_log": str(preview)}
     write_json(review_file.with_name(f"{review_file.stem}-score.json"), result)
@@ -86,17 +97,28 @@ def evaluate(review_file, executable, config, bundle, machine):
 
 
 def run(executable, config, bundle, request, plan):
-    machine = json.loads(request.read_bytes())["virtualMachineId"]
-    command = [executable, "--training-run", config, request, plan]
+    options = json.loads(request.read_bytes())
+    machine = options["virtualMachineId"]
+    options["args"].extend(["--deepmimic-plan", str(plan)])
+    with TemporaryDirectory(prefix="microduck-walking-") as pending:
+        launch_request = Path(pending) / "request.json"
+        write_json(launch_request, options)
+        command = [executable, "--training-run", config, launch_request]
+        return watch_training(command, executable, config, bundle, machine)
+
+
+def watch_training(command, executable, config, bundle, machine):
     with subprocess.Popen(command, stdout=subprocess.PIPE, encoding="utf-8") as worker:
+        assert worker.stdout is not None
         for line in worker.stdout:
             event = json.loads(line)
             if "review_file" in event:
                 try:
                     event = evaluate(Path(event["review_file"]), executable, config, bundle, machine)
                 except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as error:
-                    event["score_error"] = error.stderr.strip() if isinstance(
-                        error, subprocess.CalledProcessError) else str(error)
+                    event["score_error"] = (
+                        error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) else str(error)
+                    )
             print(json.dumps(event, allow_nan=False), flush=True)
         return worker.wait()
 
@@ -122,11 +144,23 @@ def main():
     args = parser.parse_args()
     try:
         if args.operation == "run":
-            raise SystemExit(run(args.executable.resolve(), args.config.resolve(), args.bundle.resolve(),
-                                 args.request.resolve(), args.plan.resolve()))
+            raise SystemExit(
+                run(
+                    args.executable.resolve(),
+                    args.config.resolve(),
+                    args.bundle.resolve(),
+                    args.request.resolve(),
+                    args.plan.resolve(),
+                )
+            )
         if args.operation == "score":
-            result = evaluate(args.review.resolve(), args.executable.resolve(), args.config.resolve(),
-                              args.bundle.resolve(), args.machine)
+            result = evaluate(
+                args.review.resolve(),
+                args.executable.resolve(),
+                args.config.resolve(),
+                args.bundle.resolve(),
+                args.machine,
+            )
         else:
             request = json.loads(args.review.read_bytes())
             if not request["needs_decision"]:

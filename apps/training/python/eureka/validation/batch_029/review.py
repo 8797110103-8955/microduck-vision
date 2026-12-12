@@ -5,20 +5,26 @@ import json
 import math
 from pathlib import Path
 from statistics import median
+from typing import TypedDict
 
 import torch
 
 from eureka.startup_phase import RISING, STEPPING, WALKING, StartupPhase
 from eureka.validation.standup_review import read
-from eureka.validation.startup_review import native_pose, heading
+from eureka.validation.startup_review import heading, native_pose
 from eureka.walk_progress import MAX_TILT_RAD, MIN_HEIGHT_M
 from training.preview_log import read_scored_preview
 
-
 PHASE_NAMES = ("rising", "stepping", "walking")
 ADDED_TERMS = ("stepping_forward", "walking_forward", "stepping_heading_recovery", "walking_heading_recovery")
-METRICS = ("stepping_at_s", "walking_at_s", "stepping_peak_heading_deg", "walking_entry_heading_deg",
-           "final_heading_deg", "tail_forward_m_s")
+METRICS = (
+    "stepping_at_s",
+    "walking_at_s",
+    "stepping_peak_heading_deg",
+    "walking_entry_heading_deg",
+    "final_heading_deg",
+    "tail_forward_m_s",
+)
 
 
 def replay_series(row):
@@ -36,8 +42,12 @@ def replay_series(row):
         position = pose["trunkPosition"]
         yaw = pose["yaw"]
         left, right, other = pose["contactFlags"]
-        supported = (position[2] >= MIN_HEIGHT_M and pose["tiltDeg"] <= math.degrees(MAX_TILT_RAD)
-                     and not other and (left or right))
+        supported = (
+            position[2] >= MIN_HEIGHT_M
+            and pose["tiltDeg"] <= math.degrees(MAX_TILT_RAD)
+            and not other
+            and (left or right)
+        )
         dx, dy = position[0] - previous_position[0], position[1] - previous_position[1]
         forward = (dx * math.cos(previous_yaw) + dy * math.sin(previous_yaw)) / 0.02
         angle = abs(math.degrees(math.remainder(yaw - initial_yaw, math.tau)))
@@ -59,8 +69,11 @@ def motion_metrics(rows):
         first_stepping = next((i for i, label in enumerate(labels) if label == STEPPING), None)
         first_walking = next((i for i, label in enumerate(labels) if label == WALKING), None)
         angles = [sample[-1] for sample in samples]
-        stepping_angles = [angle for i, (angle, label) in enumerate(zip(angles, labels, strict=True))
-                           if label == STEPPING and (first_walking is None or i < first_walking)]
+        stepping_angles = [
+            angle
+            for i, (angle, label) in enumerate(zip(angles, labels, strict=True))
+            if label == STEPPING and (first_walking is None or i < first_walking)
+        ]
         result[row["start_id"]] = {
             "stepping_at_s": (first_stepping + 1) * 0.02 if first_stepping is not None else None,
             "walking_at_s": (first_walking + 1) * 0.02 if first_walking is not None else None,
@@ -83,8 +96,10 @@ def compare_replays(before_path, after_path):
             raise ValueError(f"different recorded starts for {case}")
     phases_before = motion_metrics(before["replays"])
     phases_after = motion_metrics(after["replays"])
-    cases = {key: {"group": row["group"], "before": phases_before[key], "after": phases_after[key]}
-             for key, row in after_cases.items()}
+    cases = {
+        key: {"group": row["group"], "before": phases_before[key], "after": phases_after[key]}
+        for key, row in after_cases.items()
+    }
     summary = {}
     for group in sorted({row["group"] for row in cases.values()}):
         subset = [row for row in cases.values() if row["group"] == group]
@@ -95,14 +110,35 @@ def compare_replays(before_path, after_path):
                 values = [row[side][metric] for row in subset if row[side][metric] is not None]
                 stats[side][metric] = {"observed": len(values), "median": median(values) if values else None}
         summary[group] = {"cases": len(subset), **stats}
-    return {"before_checkpoint": before["checkpoint"], "after_checkpoint": after["checkpoint"],
-            "summary": summary, "cases": cases}
+    return {
+        "before_checkpoint": before["checkpoint"],
+        "after_checkpoint": after["checkpoint"],
+        "summary": summary,
+        "cases": cases,
+    }
+
+
+class PhaseTermStats(TypedDict):
+    positive_steps: int
+    negative_steps: int
+    absolute_total: float
+
+
+class PhaseStats(TypedDict):
+    samples: int
+    terms: dict[str, PhaseTermStats]
+    absolute_total: float
 
 
 def reward_trace(path):
-    result = {phase: {"samples": 0, "terms": {term: {"positive_steps": 0, "negative_steps": 0,
-                                                    "absolute_total": 0.0} for term in ADDED_TERMS},
-                      "absolute_total": 0.0} for phase in PHASE_NAMES}
+    result: dict[str, PhaseStats] = {
+        phase: {
+            "samples": 0,
+            "terms": {term: {"positive_steps": 0, "negative_steps": 0, "absolute_total": 0.0} for term in ADDED_TERMS},
+            "absolute_total": 0.0,
+        }
+        for phase in PHASE_NAMES
+    }
     with path.open(encoding="utf-8") as stream:
         header = json.loads(next(stream))
         phase_index = header["input_columns"].index("startup_phase")
