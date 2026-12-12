@@ -110,6 +110,8 @@ def _policy_rollout(cfg, profile, spec, steps, seed):
     import torch
     from mjlab.envs import ManagerBasedRlEnv
 
+    from training.scene import without_env_origin_sites
+
     _prepare_contract(cfg, profile, spec)
     model = Path(spec["model_path"]).read_bytes()
     if hashlib.sha256(model).hexdigest() != spec["onnx_sha256"]:
@@ -126,7 +128,8 @@ def _policy_rollout(cfg, profile, spec, steps, seed):
         ):
             raise ValueError("teacher ONNX graph differs from the declared tensor contract")
     cfg.env.seed = seed
-    env = ManagerBasedRlEnv(cfg=cfg.env, device="cpu", render_mode=None)
+    with without_env_origin_sites():
+        env = ManagerBasedRlEnv(cfg=cfg.env, device="cpu", render_mode=None)
     try:
         observations, _ = env.reset()
         reward_sum = 0.0

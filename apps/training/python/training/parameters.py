@@ -96,6 +96,24 @@ def common_options(parser=None, *, values=None, domain_choices=("on", "off")):
             source="task",
             choices=domain_choices,
         ),
+        option(
+            parser,
+            "--report-env-origins",
+            "text",
+            default="off",
+            source="application",
+            choices=("off", "on"),
+            help="Save the initial XYZ origin of each environment in meters",
+        ),
+        option(
+            parser,
+            "--live-preview",
+            "text",
+            default="off",
+            source="application",
+            choices=("off", "on"),
+            help="Output pose frames from the first training environment",
+        ),
         option(parser, "--initialization", "path", help="explicit parent checkpoint request"),
     ]
 
@@ -123,7 +141,7 @@ def requested_values(args, supplied_flags, method_options=()):
         value = getattr(args, key, None)
         if isinstance(value, Path):
             value = str(value)
-        if key == "domain_randomization" and value is not None:
+        if key in {"domain_randomization", "report_env_origins", "live_preview"} and value is not None:
             value = value == "on"
         values[key] = value
     return values

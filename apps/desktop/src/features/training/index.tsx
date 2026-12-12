@@ -981,21 +981,29 @@ export const TrainingPage = defineComponent(() => {
     </div>
   );
 
-  const renderProgress = (value: NonNullable<typeof progress.value>) => (
-    <div class={style.progressCard}>
-      <div class={style.progressHeader}>
-        <strong>{value.message || "等待训练输出…"}</strong>
-        {value.percent != null && <span>{value.percent.toFixed(1)}%</span>}
-      </div>
-      {renderRunData(value)}
-      {value.metadata.deepmimic && renderIteration(value.metadata.deepmimic)}
-      <small class={style.resultDir}>结果目录：{value.resultDir}</small>
-      <button type="button" onClick={() => void openResult(value.runId)}>
-        打开结果目录
-      </button>
-      {value.line && <pre class={style.runOutput}>{value.line}</pre>}
-    </div>
-  );
+  const renderProgress = () => {
+    const value = running.value ? progress.value : null;
+    return (
+      <section class={style.progressCard} aria-label="训练进度">
+        <h3>训练进度</h3>
+        {value && (
+          <>
+            <div class={style.progressHeader}>
+              <strong>{value.message || "等待训练输出…"}</strong>
+              {value.percent != null && <span>{value.percent.toFixed(1)}%</span>}
+            </div>
+            {renderRunData(value)}
+            {value.metadata.deepmimic && renderIteration(value.metadata.deepmimic)}
+            <small class={style.resultDir}>结果目录：{value.resultDir}</small>
+            <button type="button" onClick={() => void openResult(value.runId)}>
+              打开结果目录
+            </button>
+            {value.line && <pre class={style.runOutput}>{value.line}</pre>}
+          </>
+        )}
+      </section>
+    );
+  };
 
   const renderPublicationPage = () => {
     const round = selectedRound.value;
@@ -1149,6 +1157,7 @@ export const TrainingPage = defineComponent(() => {
       >
         {stopping.value ? "停止中…" : running.value ? "停止" : "开始训练"}
       </button>
+      <span class={style.trainingHint}>默认不接入回放，进度请查看 👇</span>
     </div>
   );
 
@@ -1309,6 +1318,13 @@ export const TrainingPage = defineComponent(() => {
           !selectedMachine.value ||
           (!!recordingSource.value && !selectedClip.value),
       )}
+      {error.value && <p class={style.error}>{error.value}</p>}
+      {!error.value && progress.value?.phase === "failed" && (
+        <p class={style.error} role="alert">
+          {progress.value.line || progress.value.message}
+        </p>
+      )}
+      {renderProgress()}
       {randomizationParameters.value.length > 0 && (
         <section class={style.randomizationParameters} aria-label="域随机化参数">
           <h3>域随机化参数</h3>
@@ -1382,13 +1398,6 @@ export const TrainingPage = defineComponent(() => {
           renderTrainingForm()
         )}
       </div>
-
-      {!loadingTraining.value && !taskLoadError.value && (
-        <>
-          {error.value && <p class={style.error}>{error.value}</p>}
-          {progress.value && progress.value.phase !== "finished" && renderProgress(progress.value)}
-        </>
-      )}
     </div>
   );
 

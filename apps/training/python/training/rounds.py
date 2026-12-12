@@ -124,6 +124,22 @@ def initialization_log(current, parent):
     return record
 
 
+def parent_actor_normalization(parent_directory):
+    if parent_directory is None:
+        return None
+    directory = Path(parent_directory)
+    result = directory / "run-result.json"
+    if result.is_file():
+        initialization = json.loads(result.read_bytes()).get("initialization")
+        if initialization is not None:
+            components = initialization.get("components", {})
+            return components.get("actor_normalization")
+    transfer = directory / "startup-actor-transfer.json"
+    if transfer.is_file():
+        return json.loads(transfer.read_bytes()).get("actor_normalization")
+    return None
+
+
 def load_parent(runner, parent):
     import torch
 
@@ -136,6 +152,13 @@ def load_parent(runner, parent):
             model = getattr(runner.alg, name, None)
             present = model is not None and any(key.startswith("obs_normalizer.") for key in model.state_dict())
             normalization[f"{name}_normalization"] = "loaded" if present else "absent"
+        if (
+            normalization["actor_normalization"] == "loaded"
+            and parent_actor_normalization(parent.get("parent_directory")) == "frozen"
+        ):
+            # The checkpoint stores the moments, but PyTorch does not save the update limit.
+            runner.alg.actor.obs_normalizer.until = 0
+            normalization["actor_normalization"] = "frozen"
         return {"actor": "loaded", "critic": "loaded", "optimizer": "loaded", **normalization}
     if parent["mode"] == "adapt":
         state = torch.load(parent["checkpoint_path"], map_location=runner.device, weights_only=False)

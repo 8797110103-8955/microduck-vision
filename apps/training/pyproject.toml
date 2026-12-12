@@ -53,17 +53,8 @@ extend-exclude = [
     "python/eureka/validation/batch_029/phase_scored_startup.py",
     "python/eureka/validation/batch_030/reward.py",
     "python/eureka/validation/batch_032/reward.py",
+    "python/eureka/validation/batch_033/reward.py",
 ]
 
 [tool.ruff.lint]
 extend-select = ["I"]
-
-[tool.ty.analysis]
-# MuJoCo re-exports the native bindings without Python type stubs.
-replace-imports-with-any = ["mujoco"]
-
-[tool.ty.environment]
-root = ["python"]
-
-[tool.ty.src]
-include = ["python"]

@@ -155,6 +155,8 @@ def resolved_parameters(args, cfg, binding, randomization_fields):
     ):
         raise ValueError("Domain randomization follows --seed: 0 disables it and a positive seed enables it")
     parameters = effective_values(cfg, enabled)
+    parameters["report_env_origins"] = args.report_env_origins == "on"
+    parameters["live_preview"] = args.live_preview == "on"
     if randomization_fields:
         parameters["randomization"] = {
             "algorithm": randomization.ALGORITHM,
@@ -172,6 +174,8 @@ def training_inputs_sha256(binding, parameters):
 
 
 def install_preview(args, cfg, profile):
+    if args.operation == "run" and args.live_preview != "on":
+        return
     run_id = os.environ.get("MICRODUCK_TRAINING_RUN_ID")
     if run_id and args.preview_bodies:
         from training_preview import install_training_preview
@@ -224,9 +228,8 @@ def execute(args, parser, configure, run_dir, randomization_fields, result):
         install_preview(args, cfg, profile)
         evaluate(cfg, profile, args.teacher_spec, run_dir, args.evaluation_steps, args.evaluation_seed)
         return
-    from mjlab.scripts.train import launch_training
-
     from training.rounds import install as install_round
+    from training.scene import install_origin_report, launch_training
 
     result["stage"] = "bind_inputs"
     reference = binding.round_reference(cfg, profile, run_dir) if binding is not None else None
@@ -254,6 +257,8 @@ def execute(args, parser, configure, run_dir, randomization_fields, result):
             install(cfg, profile, run_dir)
         result["effective"].update(effective_values(cfg, domain_randomization))
         install_preview(args, cfg, profile)
+        if parameters["report_env_origins"]:
+            install_origin_report(cfg.env, run_dir)
         cwd = Path.cwd()
         try:
             os.chdir(run_dir)
@@ -261,6 +266,8 @@ def execute(args, parser, configure, run_dir, randomization_fields, result):
             launch_training(args.task, cfg)
         finally:
             os.chdir(cwd)
+    if parameters["report_env_origins"]:
+        result["environment_origins"] = sorted(path.name for path in run_dir.glob("environment-origins*.json"))
     if not (run_dir / "reviews" / "stopped.json").is_file():
         result["stage"] = "export"
         final_onnx = getattr(binding, "final_onnx", None)

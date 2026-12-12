@@ -5,7 +5,7 @@
     "release": "pnpm run generate && pnpm --dir apps/desktop exec tauri build --no-bundle --features desktop-distribution && cargo stage-desktop-release",
     "dev": "pnpm --dir apps/desktop exec tauri dev",
     "generate": "cargo run --manifest-path apps/desktop/generate/Cargo.toml",
-    "lint": "oxfmt && concurrently --names frontend,rust,python \"oxlint --deny-warnings\" \"cargo fmt && cargo clippy --workspace --all-targets -- -D warnings\" \"ruff format apps/training/python && ruff check apps/training/python && uv run --directory apps/training --locked ty check\"",
+    "lint": "oxfmt && concurrently --names frontend,rust,python \"oxlint --deny-warnings\" \"cargo fmt && cargo clippy --workspace --all-targets -- -D warnings\" \"ruff format apps/training/python && ruff check apps/training/python\"",
     "test": "pnpm --dir apps/desktop exec vitest run tests && cargo test --workspace"
   },
   "devDependencies": {

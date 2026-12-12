@@ -5,6 +5,25 @@ import subprocess
 from pathlib import Path
 
 
+def default_training_scratch():
+    cwd = Path.cwd()
+    for start in (cwd, Path(__file__).resolve().parent):
+        for directory in (start, *start.parents):
+            if (directory / "AGENTS.md").is_file() and (directory / "apps/training/python/train.py").is_file():
+                return directory / "target/training"
+    return cwd / "target/training"
+
+
+def preview_output_options(run_dir, config):
+    if run_dir is None or len(run_dir.parents) < 3 or run_dir.parents[1].name != "runs":
+        return []
+    output = run_dir.parents[2]
+    desktop_output = (Path(config).resolve().parent / "training").resolve()
+    if output == desktop_output or (desktop_output.is_dir() and output.is_dir() and output.samefile(desktop_output)):
+        return []
+    return ["--output-dir", output]
+
+
 class SourceContext:
     def __init__(self, args, task, target_model=None):
         self.root = (args.application_root or Path.cwd()).resolve()
@@ -70,6 +89,7 @@ class SourceContext:
             "--checkpoint",
             checkpoint,
         ]
+        command += preview_output_options(self.run_dir, self.config)
         if steps is not None:
             command += ["--steps", str(steps)]
         if start is not None:

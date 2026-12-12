@@ -3,12 +3,15 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from eureka.run import review_updates
 from eureka.standup_program import digest, select_reward
 from eureka.validation.ppo_report import checkpoint_reports, compare, summarize
 from eureka.validation.round_gate import ppo_reviews, save
-from eureka.validation.startup_report import verify_replication
+from eureka.validation.startup_report import compare_startup, verify_replication
+from training.sources import default_training_scratch
 
 
 def write(path, value):
@@ -85,6 +88,23 @@ def sample_run(round_dir, seed, peak, *, reward=None, run_id=None, initial=b"ini
 
 
 class EurekaPpoReportTests(unittest.TestCase):
+    def test_replay_plans_use_the_selected_output_directory(self):
+        self.assertEqual(default_training_scratch().parts[-2:], ("target", "training"))
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            default = root / "default"
+            explicit = root / "explicit"
+            with (
+                patch("training.sources.default_training_scratch", return_value=default),
+                patch("eureka.validation.startup_report.replay_startup") as replay,
+            ):
+                for arg, expected in ((None, default), (explicit, explicit)):
+                    compare_startup(SimpleNamespace(output_dir=arg), 0.25, {})
+                    path = replay.call_args.args[3]
+                    self.assertEqual(path.parent, expected)
+                    self.assertTrue(path.name.startswith("eureka-replay-"))
+                    self.assertFalse(path.exists())
+
     @unittest.skipUnless(os.name == "nt", "Windows legacy path limit")
     def test_checkpoint_query_reads_a_report_beyond_max_path(self):
         with TemporaryDirectory() as directory:

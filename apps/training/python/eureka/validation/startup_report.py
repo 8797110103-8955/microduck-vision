@@ -95,10 +95,10 @@ def summarize(rows):
 
 
 def compare_startup(args, forward, checkpoints, *, plan=None):
-    app_data = os.environ.get("LOCALAPPDATA")
-    scratch = Path(app_data) / "microduck-vision" / "temp" / "training" if app_data else None
-    if scratch is not None:
-        scratch.mkdir(parents=True, exist_ok=True)
+    from training.sources import default_training_scratch
+
+    scratch = (args.output_dir or default_training_scratch()).resolve()
+    scratch.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="eureka-replay-", dir=scratch) as directory:
         return replay_startup(args, forward, checkpoints, Path(directory), plan)
 
@@ -109,6 +109,7 @@ def replay_startup(args, forward, checkpoints, directory, plan):
     from eureka.validation.standup_review import POSES, read
     from eureka.validation.startup_review import score_replay
     from training.preview_log import read_preview_log
+    from training.sources import preview_output_options
 
     run_id = read(args.round / "round.json")["runId"]
     cases = {group: list(starts) for group, starts in plan["cases"].items()} if plan else read(args.cases)
@@ -143,6 +144,7 @@ def replay_startup(args, forward, checkpoints, directory, plan):
         run_id,
         "--steps",
         "250",
+        *preview_output_options(args.round.resolve(), args.config),
     ]
 
     def measure(job):
@@ -445,6 +447,11 @@ def main():
             type=positive_count,
             default=os.cpu_count() or 1,
             help="maximum concurrent native replays (default: logical CPU count)",
+        )
+        parser.add_argument(
+            "--output-dir",
+            type=Path,
+            help="parent directory for temporary replay plans (default: target/training in the workspace)",
         )
 
     parser = argparse.ArgumentParser(description=__doc__)

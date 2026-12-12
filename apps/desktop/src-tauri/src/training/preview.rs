@@ -13,10 +13,11 @@ use microduck_body_runtime::{
     simulation::mujoco::SimulationInitialState,
     training::{TaskBodyDescription, resolve_training_body},
 };
+use microduck_training::progress::training_runs_root;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::platform::logging::OperationLog;
+use crate::platform::logging::{OperationLog, log_directory};
 use crate::runtime::session::execution::{PolicyCache, PolicyExecution, PreviewPolicySelection};
 use crate::types::{
     PreviewInput, TrainingFrame, TrainingPreview, TrainingPreviewInput, TrainingPreviewReport,
@@ -57,7 +58,8 @@ pub(crate) struct RecordedStart {
     pub(crate) frozen: bool,
 }
 
-struct ReplayEvidence {
+struct ReplayEvidence<'a> {
+    round: &'a Path,
     log: OperationLog,
     samples: Cell<u32>,
 }
@@ -69,7 +71,7 @@ pub(crate) fn run(
 ) -> Result<TrainingPreview, String> {
     let round = super::rounds::directory(config, &input.run_id)?;
     let start = resolve_start(&round, machine, input.start_id.as_deref())?;
-    run_with_start(config, machine, input, start.as_ref(), PreviewControl::Policy)
+    run_with_start(config, machine, input, start.as_ref(), PreviewControl::Policy, &round, &log_directory(config))
 }
 
 pub(crate) fn resolve_start(
@@ -102,6 +104,8 @@ fn run_with_start(
     input: &TrainingPreviewInput,
     start: Option<&RecordedStart>,
     control: PreviewControl<'_>,
+    round: &Path,
+    logs: &Path,
 ) -> Result<TrainingPreview, String> {
     let steps = input.steps.unwrap_or_else(|| match control {
         PreviewControl::Scripted(actions) => actions.len() as u32,
@@ -112,7 +116,8 @@ fn run_with_start(
         return Err(format!("预览步数须为 1 到 {MAX_STEPS}"));
     }
     let evidence = ReplayEvidence {
-        log: OperationLog::create(config, "preview", "training.preview")
+        round,
+        log: OperationLog::create(logs, "preview", "training.preview")
             .map_err(|error| error.to_string())?,
         samples: Cell::new(0),
     };
@@ -259,15 +264,15 @@ fn rollout(
     machine: &VirtualMachine,
     input: &TrainingPreviewInput,
     steps: u32,
-    evidence: &ReplayEvidence,
+    evidence: &ReplayEvidence<'_>,
     start: Option<&RecordedStart>,
     control: PreviewControl<'_>,
 ) -> Result<TrainingPreview, String> {
     let log = &evidence.log;
-    let round = super::rounds::directory(config, &input.run_id)?;
-    let (_, _, snapshot) = super::rounds::verified_checkpoint(&round, &input.checkpoint_id)?;
+    let round = evidence.round;
+    let (_, _, snapshot) = super::rounds::verified_checkpoint(round, &input.checkpoint_id)?;
     let body = crate::runtime::machines::machine_resolution::body_profile(&machine.body_id)?;
-    let candidate = super::policy_artifacts::resolve(&round, &snapshot, "preview-candidate".into(), body)?;
+    let candidate = super::policy_artifacts::resolve(round, &snapshot, "preview-candidate".into(), body)?;
     if start.is_none()
         && candidate
             .training
@@ -584,18 +589,27 @@ fn rollout(
     })
 }
 
-pub(crate) fn run_cli(config: &Path, input: &TrainingPreviewInput) -> Result<(), String> {
-    run_cli_with_start(config, input, None, None, None)
+pub(crate) fn run_cli(
+    config: &Path,
+    output: Option<&Path>,
+    input: &TrainingPreviewInput,
+) -> Result<(), String> {
+    run_cli_with_start(config, output, input, None, None, None)
 }
 
 pub(crate) fn run_cli_with_start(
     config: &Path,
+    output: Option<&Path>,
     input: &TrainingPreviewInput,
     start: Option<PathBuf>,
     actions: Option<PathBuf>,
     startup_walk: Option<PathBuf>,
 ) -> Result<(), String> {
     let config = config.canonicalize().map_err(|error| error.to_string())?;
+    let runs = training_runs_root(Some(&config), output);
+    let round = super::rounds::directory_in(&runs, &input.run_id)?;
+    let logs = output.map(|root| root.join("logs"))
+        .unwrap_or_else(|| log_directory(Some(&config)));
     let machines = crate::platform::state::machine_store::load_machines(Some(&config))?;
     let machine = machines
         .virtual_machines
@@ -618,10 +632,7 @@ pub(crate) fn run_cli_with_start(
     }).transpose()?;
     let start = match start {
         Some(start) => Some(start),
-        None => {
-            let round = super::rounds::directory(Some(&config), &input.run_id)?;
-            resolve_start(&round, machine, input.start_id.as_deref())?
-        }
+        None => resolve_start(&round, machine, input.start_id.as_deref())?,
     };
     let control = match (actions.as_deref(), startup_walk.as_ref()) {
         (Some(actions), None) => PreviewControl::Scripted(actions),
@@ -629,7 +640,7 @@ pub(crate) fn run_cli_with_start(
         (None, None) => PreviewControl::Policy,
         _ => return Err("动作序列和起步接行走不能用于同一次回放".into()),
     };
-    let result = run_with_start(Some(&config), machine, input, start.as_ref(), control);
+    let result = run_with_start(Some(&config), machine, input, start.as_ref(), control, &round, &logs);
     let result = result?;
     println!(
         "{}",

@@ -66,6 +66,10 @@ class TaskConfigurationTests(unittest.TestCase):
                 self.assertEqual(fields["num_envs"]["defaultValue"], result["training"]["numEnvs"])
                 self.assertEqual(fields["iterations"]["defaultValue"], result["maxIterations"])
                 self.assertEqual(fields["seed"]["minimum"], 0)
+                for key in ("report_env_origins", "live_preview"):
+                    self.assertIsNone(fields[key]["label"])
+                    self.assertEqual(fields[key]["defaultValue"], "off")
+                    self.assertEqual(fields[key]["choices"], ["off", "on"])
                 self.assertIsNone(fields["learning_rate"]["flag"])
                 self.assertEqual("standup_reward" in fields, task_id == TASK_ID)
                 self.assertEqual("reward" in fields, task_id == TASK_ID)
@@ -124,6 +128,14 @@ class TaskConfigurationTests(unittest.TestCase):
         self.assertEqual(actor.terms["projected_gravity"].func.__name__, "projected_gravity")
         self.assertEqual(actor.terms["joint_vel"].delay_max_lag, 1)
         self.assertFalse(actor.enable_corruption)
+
+    def test_deepmimic_uses_the_ground_contact_buffer_defaults(self):
+        task = "Microduck-DeepMimic-Velstand-Flat-v1"
+        cfg = task_config(task, [])
+        self.assertEqual(cfg.env.scene.num_envs, 6912)
+        self.assertEqual(cfg.env.sim.nconmax, 64)
+        override = task_config(task, ["--env.sim.nconmax", "200"])
+        self.assertEqual(override.env.sim.nconmax, 200)
 
 
 if __name__ == "__main__":

@@ -156,12 +156,15 @@ fn write(path: &Path, value: &impl Serialize) -> Result<(), String> {
 }
 
 pub(crate) fn records(config: Option<&Path>) -> Result<Vec<(PathBuf, RoundRecord)>, String> {
-    let root = training_runs_root(config);
+    records_in(&training_runs_root(config, None))
+}
+
+fn records_in(root: &Path) -> Result<Vec<(PathBuf, RoundRecord)>, String> {
     if !root.is_dir() {
         return Ok(vec![]);
     }
     let mut result = vec![];
-    for experiment in fs::read_dir(&root).map_err(|e| e.to_string())? {
+    for experiment in fs::read_dir(root).map_err(|e| e.to_string())? {
         let experiment = experiment.map_err(|e| e.to_string())?;
         if !experiment.file_type().map_err(|e| e.to_string())?.is_dir() {
             continue;
@@ -190,7 +193,11 @@ pub(crate) fn records(config: Option<&Path>) -> Result<Vec<(PathBuf, RoundRecord
 }
 
 pub(crate) fn directory(config: Option<&Path>, run: &str) -> Result<PathBuf, String> {
-    records(config)?
+    directory_in(&training_runs_root(config, None), run)
+}
+
+pub(crate) fn directory_in(root: &Path, run: &str) -> Result<PathBuf, String> {
+    records_in(root)?
         .into_iter()
         .find(|(_, r)| r.run_id == run)
         .map(|(p, _)| p)
@@ -315,6 +322,14 @@ pub(super) fn stage_fresh_experiment(
     input: &TrainingStartInput,
     servo_model: ServoModelKey,
 ) -> Result<Option<ExperimentReplacement>, String> {
+    stage_fresh_experiment_in(&training_runs_root(config, None), input, servo_model)
+}
+
+pub(super) fn stage_fresh_experiment_in(
+    root: &Path,
+    input: &TrainingStartInput,
+    servo_model: ServoModelKey,
+) -> Result<Option<ExperimentReplacement>, String> {
     let id = input
         .experiment_id
         .as_deref()
@@ -329,9 +344,8 @@ pub(super) fn stage_fresh_experiment(
     if !valid_id(id) || id.ends_with('.') {
         return Err("训练 ID 只能包含字母、数字、横线、下划线和点，且不能以点结尾".into());
     }
-    let root = training_runs_root(config);
     let find = || -> std::io::Result<_> {
-        let entries = match fs::read_dir(&root) {
+        let entries = match fs::read_dir(root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
@@ -365,7 +379,7 @@ pub(super) fn stage_fresh_experiment(
         return Err("同名训练目录无效".into());
     }
     let task = task_id(input)?;
-    let old_rounds = records(config)?;
+    let old_rounds = records_in(&root)?;
     let old_rounds: Vec<_> = old_rounds
         .iter()
         .filter(|(path, _)| path.parent() == Some(&original))
@@ -398,8 +412,16 @@ pub(crate) fn allocate(
     input: &mut TrainingStartInput,
     run_id: &str,
 ) -> Result<PathBuf, String> {
+    allocate_in(&training_runs_root(config, None), input, run_id)
+}
+
+pub(super) fn allocate_in(
+    root: &Path,
+    input: &mut TrainingStartInput,
+    run_id: &str,
+) -> Result<PathBuf, String> {
     let task_id = task_id(input)?.to_owned();
-    let all = records(config)?;
+    let all = records_in(root)?;
     let parent = input
         .initialization
         .as_ref()
@@ -440,9 +462,7 @@ pub(crate) fn allocate(
         .unwrap_or(0)
         .checked_add(1)
         .ok_or("轮次溢出")?;
-    let directory = training_runs_root(config)
-        .join(&experiment_id)
-        .join(format!("round-{round:04}"));
+    let directory = root.join(&experiment_id).join(format!("round-{round:04}"));
     fs::create_dir_all(directory.parent().ok_or("实验目录无效")?).map_err(|e| e.to_string())?;
     fs::create_dir(&directory).map_err(|e| e.to_string())?;
     write(&directory.join("request.json"), input)?;
@@ -461,7 +481,6 @@ pub(crate) fn allocate(
 }
 
 pub(crate) fn install_initialization(
-    config: Option<&Path>,
     input: &TrainingStartInput,
     result: &Path,
     command: &mut std::process::Command,
@@ -470,7 +489,8 @@ pub(crate) fn install_initialization(
         if init.reset_normalization && init.mode == crate::types::InitializationMode::Resume {
             return Err("重置归一化统计只适用于适配模式".into());
         }
-        let parent = directory(config, &init.parent_run_id)?;
+        let root = result.parent().and_then(Path::parent).ok_or("训练轮次路径无效")?;
+        let parent = directory_in(root, &init.parent_run_id)?;
         let (file, info, _) = checkpoint(&parent, &init.checkpoint)?;
         let path = result.join("initialization.json");
         write(
@@ -558,7 +578,7 @@ pub(crate) fn publish(
             .write(true)
             .create(true)
             .truncate(false)
-            .open(training_runs_root(config).with_file_name(".publication.lock"))
+            .open(training_runs_root(config, None).with_file_name(".publication.lock"))
             .map_err(|error| format!("打开发布锁失败：{error}"))?;
         lock.lock()
             .map_err(|error| format!("锁定发布目录失败：{error}"))?;
@@ -701,7 +721,7 @@ mod tests {
         });
         let child = allocate(Some(&config), &mut request, "run-child").unwrap();
         let mut command = std::process::Command::new("uv");
-        install_initialization(Some(&config), &request, &child, &mut command).unwrap();
+        install_initialization(&request, &child, &mut command).unwrap();
         let emitted: serde_json::Value = read(&child.join("initialization.json")).unwrap();
         assert_eq!(emitted["checkpoint_sha256"], previous_sha256);
         let path = PathBuf::from(emitted["checkpoint_path"].as_str().unwrap());

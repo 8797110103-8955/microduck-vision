@@ -25,6 +25,9 @@ struct Cli {
     /// Directory containing machines.toml. On Windows, defaults to the desktop app's config directory.
     #[arg(long, global = true)]
     config_dir: Option<PathBuf>,
+    /// Separate archive root for training and preview. Omit it to use the desktop application's data directory.
+    #[arg(long, global = true)]
+    output_dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -181,7 +184,10 @@ fn run_flags(cli: Cli) -> Result<(), String> {
             println!("{output}");
             Ok(())
         }
-        Command::Train(args) => process::run_cli(&config, args.into_request()?),
+        Command::Train(args) => {
+            let output = absolute_output(cli.output_dir)?;
+            process::run_cli(&config, output.as_deref(), args.into_request()?)
+        }
         Command::Preview {
             machine,
             run_id,
@@ -191,35 +197,50 @@ fn run_flags(cli: Cli) -> Result<(), String> {
             start_id,
             actions,
             startup_walk,
-        } => preview::run_cli_with_start(
-            &config,
-            &TrainingPreviewInput {
-                run_id,
-                checkpoint_id: checkpoint,
-                virtual_machine_id: machine,
-                steps,
-                start_id,
-            },
-            recorded_start,
-            actions,
-            startup_walk,
-        ),
+        } => {
+            let output = absolute_output(cli.output_dir)?;
+            preview::run_cli_with_start(
+                &config,
+                output.as_deref(),
+                &TrainingPreviewInput {
+                    run_id,
+                    checkpoint_id: checkpoint,
+                    virtual_machine_id: machine,
+                    steps,
+                    start_id,
+                },
+                recorded_start,
+                actions,
+                startup_walk,
+            )
+        }
     }
 }
 
+#[derive(Parser)]
+#[command(no_binary_name = true)]
+struct JsonArgs {
+    config: PathBuf,
+    request: PathBuf,
+    #[arg(long)]
+    output_dir: Option<PathBuf>,
+}
+
 fn run_json(args: &[OsString]) -> Result<(), String> {
-    match args {
-        [command, config, request] if command == "--training-run" => {
-            process::run_cli(Path::new(config), read_request(Path::new(request))?)
-        }
-        [command, config, request] if command == "--training-preview" => {
-            preview::run_cli(Path::new(config), &read_request(Path::new(request))?)
-        }
-        [command, ..] if command == "--training-run" => {
-            Err("usage: --training-run <config-dir> <request.json>".into())
-        }
-        _ => Err("usage: --training-preview <config-dir> <request.json>".into()),
+    let JsonArgs { config, request, output_dir } =
+        JsonArgs::try_parse_from(&args[1..]).map_err(|error| error.to_string())?;
+    let output = absolute_output(output_dir)?;
+    if args[0] == "--training-run" {
+        let input: TrainingStartInput = read_request(&request)?;
+        process::run_cli(&config, output.as_deref(), input)
+    } else {
+        let input: TrainingPreviewInput = read_request(&request)?;
+        preview::run_cli(&config, output.as_deref(), &input)
     }
+}
+
+fn absolute_output(output: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+    output.map(std::path::absolute).transpose().map_err(|error| error.to_string())
 }
 
 fn read_request<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
@@ -257,10 +278,12 @@ mod tests {
     #[test]
     fn train_passes_task_arguments_to_python_verbatim() {
         let cli = Cli::try_parse_from([
-            "train", "--machine", "test-machine", "--task", "test-task", "--",
+            "train", "--machine", "test-machine", "--task", "test-task",
+            "--output-dir", "scratch results", "--",
             "--seed=0", "--iterations", "bad value", "--eureka-source", "training/my source.py",
         ])
         .unwrap();
+        assert_eq!(cli.output_dir.as_deref(), Some(Path::new("scratch results")));
         let Command::Train(train) = cli.command else {
             panic!("expected train")
         };
@@ -268,5 +291,12 @@ mod tests {
             "run", "train", "test-task", "--seed=0", "--iterations", "bad value",
             "--eureka-source", "training/my source.py",
         ]);
+    }
+
+    #[test]
+    fn training_does_not_select_an_output_override_by_default() {
+        let cli = Cli::try_parse_from(["train", "--machine", "test-machine", "--task", "test-task"])
+            .unwrap();
+        assert_eq!(absolute_output(cli.output_dir).unwrap(), None);
     }
 }

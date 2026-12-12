@@ -331,19 +331,21 @@ describe("DeepMimic training requests", () => {
       "Microduck-DeepMimic-Velstand-Flat-v1",
     );
     expect(field(wrapper, "随机种子").element).toHaveProperty("value", "7");
-    expect(wrapper.text()).toContain(saved.resultDir);
-    expect(wrapper.text()).toContain("saved failure");
-    const openResult = vi.spyOn(commands, "trainingOpenResult").mockResolvedValue(null);
-    await buttonByText(wrapper, "打开结果目录").trigger("click");
-    expect(openResult).toHaveBeenCalledWith(saved.runId);
     const page = wrapper.get('section[aria-label="本地训练"]');
+    const progressRegion = () => page.get('section[aria-label="训练进度"]');
+    expect(progressRegion().text()).toBe("训练进度");
+    expect(page.get('[role="alert"]').text()).toBe("saved failure");
     expect(page.text()).not.toContain("基线对照");
     expect(page.text()).toContain("奖励来源");
     expect(page.text()).toContain(bundle.name);
     const history = field(wrapper, "训练历史");
     expect(history.text()).not.toContain(baselineId);
     expect(history.element).toHaveProperty("value", normalId);
-    const started = await progress();
+    const started = {
+      ...(await progress()),
+      runId: "resumed-normal",
+      resultDir: "memory://training/resumed-normal",
+    };
     const start = vi.spyOn(commands, "trainingStart").mockImplementation(async (input) => ({
       ...started,
       metadata: {
@@ -374,6 +376,10 @@ describe("DeepMimic training requests", () => {
       }),
     );
     expect(page.text()).not.toContain("开始训练");
+    expect(progressRegion().text()).toContain(started.resultDir);
+    const openResult = vi.spyOn(commands, "trainingOpenResult").mockResolvedValue(null);
+    await buttonByText(wrapper, "打开结果目录").trigger("click");
+    expect(openResult).toHaveBeenCalledWith(started.runId);
     await buttonByText(wrapper, "停止").trigger("click");
     expect(stop).toHaveBeenCalledOnce();
     wrapper.unmount();

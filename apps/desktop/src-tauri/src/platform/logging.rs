@@ -91,12 +91,11 @@ pub(crate) struct OperationLog {
 
 impl OperationLog {
     pub(crate) fn create(
-        config: Option<&Path>,
+        root: &Path,
         name: &str,
         category: &'static str,
     ) -> std::io::Result<Self> {
-        let root = log_directory(config);
-        create_dir_all(&root)?;
+        create_dir_all(root)?;
         let path = root.join(format!("{name}-{}.jsonl", uuid::Uuid::new_v4()));
         let writer = Rc::new(RefCell::new(BufWriter::new(File::create_new(&path)?)));
         Ok(Self { path, category, writer })

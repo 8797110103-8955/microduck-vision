@@ -38,8 +38,9 @@ def make_env_cfg(target_model="xl330"):
 
     recipe = default_recipe()
     cfg = deepcopy(make_microduck_velocity_env_cfg())
-    # Preserve the contact budget of the recorded groundcontact experiment.
-    cfg.sim.nconmax = 200
+    # The ground-contact robot has a smaller collision model than full-collision
+    # VelStand. Its 200-contact budget exhausts GPU memory at the default batch size.
+    cfg.sim.nconmax = 64
     cfg.rewards = {name: deepcopy(cfg.rewards[name]) for name in recipe["task_rewards"]}
     for name, weight in recipe["task_rewards"].items():
         cfg.rewards[name].weight = weight

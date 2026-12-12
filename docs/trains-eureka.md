@@ -224,7 +224,7 @@ def evaluate(signals, parameters):
 
 ### 比较候选
 
-桌面「奖励来源」按批次列出 Python 登记的候选。CLI 用 `tasks --task Microduck-Eureka-StandUp-Flat-v1` 查询奖励 ID，训练时用 `--reward <ID>` 选择，省略时使用最后登记的 `032-middle-ankle`。历史结果按各轮存档的奖励源码与参数复现。 [奖励注册](../apps/training/python/eureka/rewards.py)
+桌面「奖励来源」按批次列出 Python 登记的候选。CLI 用 `tasks --task Microduck-Eureka-StandUp-Flat-v1` 查询奖励 ID，训练时用 `--reward <ID>` 选择，省略时使用最后登记的奖励。历史结果按各轮存档的奖励源码与参数复现。 [奖励注册](../apps/training/python/eureka/rewards.py)
 
 Agent 记录共同训练起点，包括冻结的 XL330 初态与抽样、actor 初始化、PPO 参数、候选预算和整数 `seed`。正式复验另声明五个 seed，每个 seed 重建一次训练状态。
 

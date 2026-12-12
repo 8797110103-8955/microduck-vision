@@ -75,6 +75,8 @@ class Reviews:
 
 
 def evaluate(review_file, executable, config, bundle, machine):
+    from training.sources import preview_output_options
+
     from .compare import compare
 
     review = json.loads(review_file.read_bytes())
@@ -88,7 +90,10 @@ def evaluate(review_file, executable, config, bundle, machine):
         },
     )
     process = subprocess.run(
-        [executable, "--training-preview", config, request], capture_output=True, encoding="utf-8", check=True
+        [executable, "--training-preview", config, request, *preview_output_options(review_file.parent.parent, config)],
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
     )
     preview = Path(json.loads(process.stdout)["logPath"])
     result = {**review, **compare(bundle, preview), "preview_log": str(preview)}

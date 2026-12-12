@@ -83,6 +83,13 @@ PRESETS = (
         {"reference_weight": 4.0, "crouch_reference_weight": 8.0},
         (*RISE_AND_CROUCH, "middle_ankle_guide"),
     ),
+    RewardPreset(
+        "033-seated-load-transfer",
+        "033 · 坐姿足底承重与起身衔接",
+        "batch_033/reward.py",
+        {"reference_weight": 4.0, "crouch_reference_weight": 8.0},
+        (*RISE_AND_CROUCH, "middle_ankle_guide"),
+    ),
 )
 DEFAULT_REWARD = PRESETS[-1].id
 REWARDS = {preset.id: preset for preset in PRESETS}

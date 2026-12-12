@@ -20,6 +20,7 @@ use microduck_body_runtime::training::{TaskBodyDescription, resolve_training_bod
 use microduck_training::launch::{MjlabRun, install_evaluation, teacher_command};
 use microduck_training::progress::{
     TrainingMetrics, new_training_run_id, parse_training_metrics, save_evaluation_error,
+    training_runs_root,
 };
 
 struct TrainingFrameSource {
@@ -100,7 +101,11 @@ fn prepare_mjlab_command(
         .map(serde_json::from_value::<String>)
         .transpose()
         .map_err(|error| format!("MJLab 训练输入摘要无效：{error}"))?;
-    described.remove("training_parameters");
+    let training_parameters = described.remove("training_parameters").unwrap_or_default();
+    let live_preview = operation == "evaluate-teacher"
+        || training_parameters["effective"]["live_preview"]
+            .as_bool()
+            .unwrap_or_default();
     let run_arguments = described
         .remove("run_arguments")
         .map(serde_json::from_value::<Vec<String>>)
@@ -131,35 +136,39 @@ fn prepare_mjlab_command(
         task_description,
     )?;
     mjlab.install_profile(&execution.export(&assets)?)?;
-    let preview = match execution
-        .display_scene(body, &assets)
-        .map_err(|error| error.to_string())
-        .and_then(|scene| {
-            crate::runtime::scene::project_scene(&scene, &execution.task.home_pose_rad)
-        }) {
-        Ok(scene) => Some(TrainingFrameSource {
-            model_kind: machine.model_kind,
-            execution_fingerprint: execution.profile.execution_fingerprint,
-            active_slots: execution
-                .task
-                .robot_joints
-                .iter()
-                .map(Option::is_some)
-                .collect(),
-            body_count: scene.model.bodies.len(),
-            scene: Some(scene),
-        }),
-        Err(error) => {
-            crate::platform::logging::diagnostic(
-                state.config_dir.as_deref(),
-                "training",
-                "warn",
-                "training_preview_unavailable",
-                serde_json::json!({"task_id": mjlab.task(), "message": error}),
-            );
-            None
-        }
-    };
+    let preview = live_preview
+        .then(|| {
+            execution
+                .display_scene(body, &assets)
+                .map_err(|error| error.to_string())
+                .and_then(|scene| {
+                    crate::runtime::scene::project_scene(&scene, &execution.task.home_pose_rad)
+                })
+        })
+        .and_then(|result| match result {
+            Ok(scene) => Some(TrainingFrameSource {
+                model_kind: machine.model_kind,
+                execution_fingerprint: execution.profile.execution_fingerprint,
+                active_slots: execution
+                    .task
+                    .robot_joints
+                    .iter()
+                    .map(Option::is_some)
+                    .collect(),
+                body_count: scene.model.bodies.len(),
+                scene: Some(scene),
+            }),
+            Err(error) => {
+                crate::platform::logging::diagnostic(
+                    state.config_dir.as_deref(),
+                    "training",
+                    "warn",
+                    "training_preview_unavailable",
+                    serde_json::json!({"task_id": mjlab.task(), "message": error}),
+                );
+                None
+            }
+        });
     let body_names = preview
         .as_ref()
         .and_then(|preview| preview.scene.as_ref())
@@ -176,12 +185,7 @@ fn prepare_mjlab_command(
     if let Some(digest) = training_inputs_sha256 {
         command.arg("--described-input-sha256").arg(digest);
     }
-    super::rounds::install_initialization(
-        state.config_dir.as_deref(),
-        input,
-        result_dir,
-        &mut command,
-    )?;
+    super::rounds::install_initialization(input, result_dir, &mut command)?;
     if let Some(sources) = training_sources
         && operation == "run"
         && sources.target_model_kind == machine.model_kind
@@ -484,7 +488,8 @@ fn start_round(
     run_id: String,
     metadata: TrainingRunMetadata,
 ) -> Result<TrainingProgress, String> {
-    let mut starting = allocate_round(state, &mut input, run_id, metadata)?;
+    let runs = training_runs_root(state.config_dir.as_deref(), None);
+    let mut starting = allocate_round(&runs, &mut input, run_id, metadata)?;
     let result_dir = PathBuf::from(&starting.result_dir);
     let prepared: Result<(ProcessCommand, Option<TrainingFrameSource>), String> = (|| {
         if let Some(dataset) = &input.dataset_path {
@@ -523,12 +528,12 @@ fn start_round(
 }
 
 fn allocate_round(
-    state: &DesktopState,
+    runs: &Path,
     input: &mut TrainingStartInput,
     run_id: String,
     mut metadata: TrainingRunMetadata,
 ) -> Result<TrainingProgress, String> {
-    let result_dir = super::rounds::allocate(state.config_dir.as_deref(), input, &run_id)?;
+    let result_dir = super::rounds::allocate_in(runs, input, &run_id)?;
     metadata.experiment_id = input
         .experiment_id
         .clone()
@@ -544,7 +549,11 @@ fn allocate_round(
 }
 
 /// Headless training uses the same validated inputs, round layout and worker as the desktop.
-pub(crate) fn run_cli(config: &Path, mut input: TrainingStartInput) -> Result<(), String> {
+pub(crate) fn run_cli(
+    config: &Path,
+    output: Option<&Path>,
+    mut input: TrainingStartInput,
+) -> Result<(), String> {
     let config = std::path::absolute(config).map_err(|error| error.to_string())?;
     if !config.is_dir() {
         return Err(format!("训练配置目录不存在：{}", config.display()));
@@ -556,12 +565,9 @@ pub(crate) fn run_cli(config: &Path, mut input: TrainingStartInput) -> Result<()
     let working_dir = microduck_training::bundle::project()?;
     let run_id = new_training_run_id();
     let metadata = training_metadata(&state, &input, &run_id)?;
-    super::rounds::stage_fresh_experiment(
-        state.config_dir.as_deref(),
-        &input,
-        metadata.servo_profile,
-    )?;
-    let mut progress = allocate_round(&state, &mut input, run_id, metadata)?;
+    let runs = training_runs_root(state.config_dir.as_deref(), output);
+    super::rounds::stage_fresh_experiment_in(&runs, &input, metadata.servo_profile)?;
+    let mut progress = allocate_round(&runs, &mut input, run_id, metadata)?;
     println!(
         "{}",
         serde_json::to_string(&progress).map_err(|error| error.to_string())?
@@ -605,6 +611,7 @@ fn run_headless(
     let stderr =
         std::fs::File::create(directory.join("stderr.log")).map_err(|error| error.to_string())?;
     let mut child = command
+        .env("MICRODUCK_TRAINING_RUN_ID", &progress.run_id)
         .stdout(Stdio::piped())
         .stderr(stderr)
         .spawn()

@@ -13,6 +13,7 @@ from eureka.standup_program import (
     SIGNALS,
     SOURCE_FILE,
     START_HEADING_SIGNALS,
+    SUPPORT_TRANSFER_SIGNALS,
     body_action_channels,
     compute_terms,
     load_snapshot,
@@ -58,6 +59,63 @@ class EurekaRewardProgramTests(unittest.TestCase):
             terms = compute_terms(evaluate, config["terms"], row, config["parameters"], config["signals"])
         self.assertEqual(config["parameters"], {})
         self.assertLess(terms[0, config["terms"].index("middle_rise_ankle_reference")], 0)
+
+    def test_batch_033_scores_loaded_seated_lift_before_speed_tracking(self):
+        seated = {
+            "start_height_m": 0.059,
+            "height_m": 0.085,
+            "previous_height_m": 0.081,
+            "episode_step": 5,
+            "left_sole": 1,
+            "right_sole": 1,
+            "left_sole_load_ratio": 0.4,
+            "right_sole_load_ratio": 0.4,
+            "start_forward_m_s": 0.18,
+            "command_forward_m_s": 0.25,
+            "heading_alignment": 1,
+        }
+        cases = {
+            "bearing": {**seated, "other_ground_contact": 1},
+            "light_load": {**seated, "left_sole_load_ratio": 0.1, "right_sole_load_ratio": 0.1},
+            "unplanted": {**seated, "left_sole": 0, "right_sole": 0},
+            "stationary": {**seated, "previous_height_m": 0.085},
+            "descending": {**seated, "previous_height_m": 0.089},
+            "capped": {**seated, "previous_height_m": 0.079},
+            "more_load_and_speed": {**seated, "previous_height_m": 0.065, "right_sole_load_ratio": 1},
+            "before_recovery": seated,
+            "after_recovery": {**seated, "height_m": 0.10, "regained_support": 1},
+            "stepping": {**seated, "height_m": 0.11, "regained_support": 1, "startup_phase": 1},
+            "walking": {**seated, "height_m": 0.115, "regained_support": 1, "startup_phase": 2},
+            "crouch": {**seated, "start_height_m": 0.047},
+            "middle": {**seated, "start_height_m": 0.087},
+            "standing": {**seated, "start_height_m": 0.115},
+        }
+        results = []
+        with TemporaryDirectory() as directory:
+            for reward_id in ("032-middle-ankle", "033-seated-load-transfer"):
+                round_dir = Path(directory) / reward_id
+                selected = select_registered_reward(reward_id, 0.02, startup_forward_m_s=0.25)
+                selected.snapshot(round_dir)
+                config = round_reward(round_dir).configuration
+                if reward_id.startswith("033"):
+                    self.assertEqual(tuple(config["signals"][-3:]), SUPPORT_TRANSFER_SIGNALS)
+                inputs = torch.tensor([[case.get(name, 0.0) for name in config["signals"]] for case in cases.values()])
+                evaluate = load_snapshot(round_dir, config)
+                values = compute_terms(evaluate, config["terms"], inputs, config["parameters"], config["signals"])
+                results.append(dict(zip(cases, values, strict=True)))
+        before, after = results
+        transfer = config["terms"].index("seated_support_transfer")
+        forward = config["terms"].index("forward_tracking")
+        self.assertEqual(before["bearing"][transfer], 0)
+        self.assertGreater(after["bearing"][transfer], 0)
+        self.assertLess(after["descending"][transfer], 0)
+        for case in ("light_load", "unplanted", "stationary"):
+            self.assertEqual(after[case][transfer], 0)
+        torch.testing.assert_close(after["capped"][transfer], after["more_load_and_speed"][transfer])
+        self.assertGreater(before["before_recovery"][forward], 0)
+        self.assertEqual(after["before_recovery"][forward], 0)
+        for case in ("after_recovery", "stepping", "walking", "crouch", "middle", "standing"):
+            torch.testing.assert_close(before[case], after[case], rtol=0, atol=0)
 
     def test_post_support_scores_reward_forward_heading_recovery_and_charge_drift(self):
         source = REWARD_ROOT / "batch_029" / "phase_scored_startup.py"

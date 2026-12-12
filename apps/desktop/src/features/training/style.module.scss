@@ -204,9 +204,11 @@
 
 .actions {
   display: flex;
+  align-items: center;
   gap: 8px;
 
   button {
+    flex: none;
     padding: 7px 12px;
     border: 1px solid $border;
     border-radius: 7px;
@@ -226,6 +228,11 @@
   }
 }
 
+.trainingHint {
+  color: $muted;
+  font-size: 11px;
+}
+
 .progressCard {
   display: grid;
   gap: 10px;
@@ -233,6 +240,11 @@
   border: 1px solid $border;
   border-radius: 9px;
   background: $surface;
+
+  h3 {
+    margin: 0;
+    font-size: 14px;
+  }
 }
 
 .progressHeader span,

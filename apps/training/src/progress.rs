@@ -1,19 +1,19 @@
 //! Training run paths, progress snapshots, and worker output parsing.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-pub fn training_runs_root(config_dir: Option<&std::path::Path>) -> std::path::PathBuf {
+pub fn training_runs_root(config_dir: Option<&Path>, output_dir: Option<&Path>) -> PathBuf {
+    if let Some(directory) = output_dir {
+        return directory.join("runs");
+    }
     config_dir
-        .and_then(std::path::Path::parent)
-        .map(|root| root.join("training").join("runs"))
-        .unwrap_or_else(|| {
-            std::env::temp_dir()
-                .join("microduck-vision")
-                .join("training")
-                .join("runs")
-        })
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| std::env::temp_dir().join("microduck-vision"))
+        .join("training")
+        .join("runs")
 }
 pub fn new_training_run_id() -> String {
     let stamp = std::time::SystemTime::now()

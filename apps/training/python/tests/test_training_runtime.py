@@ -63,3 +63,22 @@ class TrainingRuntimeTests(unittest.TestCase):
         for options in ({"num_envs": 0}, {"seed": -1}, {"iterations": 0}):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 task_config(task, [], **options)
+
+    def test_origin_sites_are_omitted_without_changing_the_scene_geometry(self):
+        from mjlab.scene import Scene
+
+        from training.scene import without_env_origin_sites
+
+        task = "Microduck-Eureka-StandUp-Flat-v1"
+        with without_env_origin_sites():
+            training = Scene(task_config(task, [], num_envs=4).env.scene, device="cpu")
+        upstream = Scene(task_config(task, [], num_envs=4).env.scene, device="cpu")
+
+        np.testing.assert_array_equal(training.env_origins, upstream.env_origins)
+        self.assertEqual(training["terrain"].site_names, ())
+        self.assertEqual(upstream["terrain"].site_names, tuple(f"env_origin_{index}" for index in range(4)))
+        self.assertEqual(training["robot"].site_names, upstream["robot"].site_names)
+        training_model, upstream_model = training.compile(), upstream.compile()
+        self.assertEqual(upstream_model.nsite - training_model.nsite, 4)
+        for field in ("geom_type", "geom_pos", "geom_size", "geom_contype", "geom_conaffinity", "geom_friction"):
+            np.testing.assert_array_equal(getattr(training_model, field), getattr(upstream_model, field))

@@ -12,7 +12,11 @@
 
 任务查询返回注册的默认配置。`describe` 加载任务配置、解析参数并准备方法输入。桌面启动器从 `microduck-body-runtime` 取得仿真身体配置，再把配置和摘要交给 `run` 核对并启动训练。训练完成后由方法的 scorer 用保存点和原生回放写入 `scores.json`，也可用 `score <task> --run-dir <轮次目录>` 重跑评分。
 
-实际生效的配置、日志、checkpoint 和可回放的 ONNX 保存在应用数据目录 `training/runs/<experimentId>/round-<编号>/`。桌面应用负责选择录制、管理轮次、原生回放和发布策略。
+所有任务共用训练输出配置。桌面和 CLI 默认都将生效配置、训练日志、checkpoint 和 ONNX 保存到应用数据目录的 `training/runs/<experimentId>/round-<编号>/`。续训已有历史，例如 `eureka-velstand-e673bf7`，选定父轮次和保存点即可沿用这个目录。
+
+明确与正式历史隔离的临时测试用 `train --output-dir target/training/<测试目录> ...`。轮次写入该目录下的 `runs/`，原生回放日志写入 `logs/`。手动回放隔离结果时也传同一个 `--output-dir`。模拟机、录制和策略仍从应用配置读取。
+
+Eureka 的 `startup_report checkpoint`、`preflight` 和 `review` 默认在 `target/training/eureka-replay-<随机编号>/` 生成临时回放方案，校验结束后自动清理。可用 `--output-dir` 指定这些子目录的上一级。正式报告仍按各命令指定的位置保存。
 
 训练目标由所选模拟机决定。方法将录制转换为目标机型的关节状态或动作参考。`training/runs/<experimentId>/training-sources.json` 保存这份训练历史最近归档的录制机型和训练目标。桌面在选择任务时读取来源，对照当前所选模拟机显示一条转换提示。
 
@@ -22,7 +26,7 @@ DeepMimic 和 Eureka 用 `--seed 0` 关闭域随机化，正整数种子启用�
 
 Eureka 从 `--eureka-source <脚本>` 读取本机数据源，默认基于桌面启动时的工作目录解析 `./training/eureka.py`。脚本实现 `provide(context)`，返回 `training_groups` 和 `preview_starts` 两个列表。训练组包含 `id`、`weight`、`starts`，每个初态包含自己的 `id`、`recording_id`、`mcap_sha256`、`segment` 和 `tick`。预览初态另有 `label` 和用于评分的可选 `group`。上下文提供 `root`、`run_dir`、`task`、`target_model`、`resolve(path)`、`recording_intervals(recording_id)` 和 `project_start(recording_id, mcap_sha256, segment, tick)`。训练入口把脚本选出的帧投影到目标机型，并保存本轮脚本及来源。
 
-Eureka 的「奖励来源」由 Python 按批次登记。CLI 用 `--reward <ID>` 选取，省略时使用最后登记的 `032-middle-ankle`。外部 Python 奖励或 JSON 配置使用 `--standup-reward <路径>`。每轮的 `reward-config.json` 记录实际使用的参数和注册 ID，Python 奖励另外归档为 `reward-program.py`。
+Eureka 的「奖励来源」由 Python 按批次登记。CLI 用 `--reward <ID>` 选取，省略时使用最后登记的奖励。外部 Python 奖励或 JSON 配置使用 `--standup-reward <路径>`。每轮的 `reward-config.json` 记录实际使用的参数和注册 ID，Python 奖励另外归档为 `reward-program.py`。
 
 已有投影的初态可以显式提供 `initial_state`，其结构与轮次 `starts/<id>.json` 的 `initialState` 相同。脚本可用 `source_model_kind` 标注冻结初态的录制机型。轮次保留这些初态的来源坐标和校验摘要，回放从冻结快照恢复。
 

@@ -56,6 +56,50 @@ class RoundInitializationLogTests(unittest.TestCase):
 
 
 class CheckpointLoadingTests(unittest.TestCase):
+    def test_resume_preserves_frozen_actor_but_updates_critic_normalization(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+
+        import torch
+        from rsl_rl.modules.normalization import EmpiricalNormalization
+
+        from training.rounds import load_parent
+
+        def model():
+            result = torch.nn.Module()
+            result.obs_normalizer = EmpiricalNormalization(2)
+            return result
+
+        for origin, expected in (("transfer", "frozen"), ("resume", "frozen"), ("fresh", "loaded")):
+            with self.subTest(origin=origin), TemporaryDirectory() as directory:
+                parent = Path(directory)
+                initialization = {"components": {"actor_normalization": "frozen"}} if origin == "resume" else None
+                (parent / "run-result.json").write_text(
+                    json.dumps({"initialization": initialization}), encoding="utf-8"
+                )
+                if origin == "transfer":
+                    (parent / "startup-actor-transfer.json").write_text(
+                        json.dumps({"actor_normalization": "frozen"}), encoding="utf-8"
+                    )
+                actor, critic = model(), model()
+                runner = SimpleNamespace(alg=SimpleNamespace(actor=actor, critic=critic), load=lambda _: None)
+                actor.obs_normalizer._mean.fill_(2)
+                components = load_parent(
+                    runner,
+                    {"mode": "resume", "parent_directory": directory, "checkpoint_path": str(parent / "model.pt")},
+                )
+                observations = torch.ones(3, 2)
+                actor.obs_normalizer.update(observations)
+                critic.obs_normalizer.update(observations)
+                self.assertEqual(components["actor_normalization"], expected)
+                self.assertEqual(components["critic_normalization"], "loaded")
+                torch.testing.assert_close(
+                    actor.obs_normalizer.mean, torch.full((2,), 2.0 if expected == "frozen" else 1.0)
+                )
+                self.assertEqual(critic.obs_normalizer.count.item(), 3)
+
     def test_adaptation_loads_only_actor_and_can_reset_its_normalizer(self):
         import tempfile
         from pathlib import Path

@@ -20,6 +20,7 @@ def run(round_dir, start_id, actions_path, output):
     from eureka.standup import install_starts
     from training.body import load_profile
     from training.runtime import install_profile, task_config, write_snapshot
+    from training.scene import without_env_origin_sites
 
     def read(name):
         return json.loads((round_dir / name).read_bytes())
@@ -80,7 +81,8 @@ def run(round_dir, start_id, actions_path, output):
         configure_startup(cfg.env, reward.configuration["startup_forward_m_s"])
     install_starts(cfg, starts, output, reward, trace_envs=1)
     write_snapshot(output / "scripted-actions.json", actions)
-    env = ManagerBasedRlEnv(cfg=cfg.env, device="cpu", render_mode=None)
+    with without_env_origin_sites():
+        env = ManagerBasedRlEnv(cfg=cfg.env, device="cpu", render_mode=None)
     step, reason = 0, "horizon"
     try:
         env.reset()

@@ -27,7 +27,7 @@ fn environment_path(config_dir: Option<&Path>) -> Result<PathBuf, String> {
         .transpose()
         .map_err(|error| error.to_string())
         .map(|path| {
-            path.unwrap_or_else(|| training_runs_root(config_dir).with_file_name("mjlab-venv"))
+            path.unwrap_or_else(|| training_runs_root(config_dir, None).with_file_name("mjlab-venv"))
         })
 }
 

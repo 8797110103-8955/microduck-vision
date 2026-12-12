@@ -133,11 +133,12 @@ describe("training rounds and explicit publication", () => {
     expect(source.element.closest("label")?.nextElementSibling).toBe(
       rewardSource.element.closest("label"),
     );
-    expect(rewardSource.element).toHaveProperty("value", "032-middle-ankle");
+    expect(rewardSource.element).toHaveProperty("value", "033-seated-load-transfer");
     expect(rewardSource.findAll("option").map((option) => option.text())).toEqual([
       "014 · 蹲姿起步朝向保持",
       "029 · 分阶段评分",
       "032 · 中位起身踝关节短程引导",
+      "033 · 坐姿足底承重与起身衔接",
     ]);
     expect(wrapper.text()).toContain("录制机型 HD1910 与目标机型 XL330 不同");
     const history = field(wrapper, "历史轮次（继承或发布）");
@@ -146,6 +147,13 @@ describe("training rounds and explicit publication", () => {
     expect(taskSources.mock.calls.filter(([id]) => id === eureka)).toHaveLength(1);
     await history.setValue("run-parent");
     const count = field(wrapper, "并行环境数");
+    expect(wrapper.text()).not.toContain("训练实时回放");
+    expect(wrapper.text()).not.toContain("环境原点坐标");
+    expect(buttonByText(wrapper, "开始训练").element.nextElementSibling?.textContent).toBe(
+      "默认不接入回放，进度请查看 👇",
+    );
+    const progressRegion = () => wrapper.get('section[aria-label="训练进度"]');
+    expect(progressRegion().text()).toBe("训练进度");
     expect(count.attributes("placeholder")).toBe("6912");
     expect(field(wrapper, "迭代数").attributes("placeholder")).toBe("30");
     await buttonByText(wrapper, "开始训练").trigger("click");
@@ -183,6 +191,8 @@ describe("training rounds and explicit publication", () => {
     });
     const args = start.mock.lastCall?.[0].args ?? [];
     expect(args.slice(args.indexOf("--num-envs"))).toEqual(["--num-envs", "512"]);
+    expect(args).not.toContain("--live-preview");
+    expect(args).not.toContain("--report-env-origins");
     expect(args).toContain("D:/fixture/training/eureka.py");
     expect(args.slice(args.indexOf("--reward"), args.indexOf("--reward") + 2)).toEqual([
       "--reward",
@@ -194,6 +204,17 @@ describe("training rounds and explicit publication", () => {
     await flushPromises();
     expect(start).toHaveBeenCalledTimes(3);
     expect(start.mock.lastCall?.[0].args).not.toContain("--num-envs");
+    const progress = await savedProgress();
+    store.state.training = { ...progress, phase: "running" };
+    await flushPromises();
+    const progressCard = progressRegion().element;
+    expect(progressRegion().text()).toContain("打开结果目录");
+    expect(progressCard.nextElementSibling).toBe(
+      wrapper.get('section[aria-label="域随机化参数"]').element,
+    );
+    store.state.training = { ...progress, phase: "finished" };
+    await flushPromises();
+    expect(progressRegion().text()).toBe("训练进度");
     wrapper.unmount();
     host.remove();
     localStorage.removeItem(scriptKey);
