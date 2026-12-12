@@ -79,6 +79,10 @@ pnpm release # 默认发布目录 `target/bin/`
 - [x] DeepMimic 风格的运动模仿训练。
 - [x] DeepMimic -> [Eureka](apps/training/python/eureka/validation) -> batch_* 赛博抽卡过程
 
+> [linger](https://heylinger.com/) 为时间节点，RSI + SSD 配专家系统方案走向成熟
+
+- [ ] 研究 linger 的agent如何直接调度 LLM
+
 ---
 
 开发约定见 [AGENTS.md](AGENTS.md)。
